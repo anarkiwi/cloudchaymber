@@ -1,15 +1,80 @@
-"""PcodeVM control-flow, drivers, self-modification, and remaining illegals."""
+"""``cloudchaymber.vm``: the P-Code interpreter against the reference interpreter
+(``_native.Cpu``), its control flow, drivers, self-modification and bus accesses."""
+
+import random
 
 import pytest
 
-import deity_informant as P
-from deity_informant import PcodeVM, run_sub, run_irq, run_irq_driven, lift, vector
+from cloudchaymber import _native
+from cloudchaymber.isa import OPCODES, lift, template
+from cloudchaymber.vm import (
+    PcodeVM,
+    pack_status,
+    run_irq,
+    run_irq_driven,
+    run_sub,
+    unpack_status,
+    vector,
+)
 
-import _common as H
+PC = 0x1234
+#: The register file indices a state sets: A X Y SP, flags C Z I D V N.
+REGS = (0, 1, 2, 3, 8, 9, 10, 11, 13, 14)
+
+
+def image(prog, org=0x1000):
+    """A zeroed address space with ``prog`` at ``org``."""
+    m = bytearray(0x10000)
+    m[org : org + len(prog)] = prog
+    return m
+
+
+def step(mem, pc, a=0, x=0, y=0, sp=0xFF, p=0x20):
+    """A ``PcodeVM`` over ``mem`` after one instruction at ``pc`` from the registers given."""
+    vm = PcodeVM(mem)
+    vm.reg[0], vm.reg[1], vm.reg[2], vm.reg[3] = a, x, y, sp
+    unpack_status(p, vm.reg)
+    vm.step(pc, {}, lift)
+    return vm
+
+
+@pytest.mark.parametrize("dummies", [True, False])
+@pytest.mark.parametrize(
+    "op", [op for op in range(256) if template(op).ctrl[0] != "jam"], ids="{:02X}".format
+)
+def test_a_step_is_the_reference_interpreter_s(op, dummies):
+    """From random registers and memory, one instruction's next PC, registers, memory and
+    cycles are the reference interpreter's, with or without the dummy bus accesses."""
+    rng = random.Random(op)
+    for _ in range(4):
+        reg = [0] * 16
+        for i in REGS:
+            reg[i] = rng.randrange(256) if i < 4 else rng.randrange(2)
+        mem = bytearray(rng.randbytes(0x10000))
+        mem[PC] = op
+        cpu = _native.Cpu(list(reg), PC)
+        want = bytearray(mem)
+        cpu.step(want)
+        vm = PcodeVM(mem)
+        vm.reg[:] = reg
+        vm.dummies = dummies
+        assert vm.step(PC, {}, lift) == cpu.pc
+        assert [vm.reg[i] for i in REGS] == [cpu.reg[i] for i in REGS]
+        assert vm.mem == want and vm.cycles == cpu.cycles
+
+
+def test_status_packs_and_unpacks_the_flags():
+    reg = unpack_status(0xC3, [0] * 16)
+    assert [reg[i] for i in (8, 9, 10, 11, 13, 14)] == [1, 1, 0, 0, 1, 1]
+    assert pack_status(reg) == 0xC3 and pack_status(reg, 0x30) == 0xF3
 
 
 def _vm(prog, org=0x1000):
-    return PcodeVM(H.image(prog, org))
+    return PcodeVM(image(prog, org))
+
+
+def _vm(prog, org=0x1000):
+    return PcodeVM(image(prog, org))
 
 
 def test_jsr_rts_roundtrip():
@@ -133,9 +198,8 @@ def test_run_irq_resolves_vector_at_entry():
     assert vector(0xFFFE)(vm) == 0x3100
 
 
-# ---- remaining illegal semantics (lifter branch coverage) --------------------
 def _run1(prog, org=0x1000, **regs):
-    return H.step(H.image(prog, org), org, **regs)
+    return step(image(prog, org), org, **regs)
 
 
 def test_arr_ror_after_and():
@@ -181,7 +245,7 @@ def test_store_and_high_plus_one(op, base, regs, at, value, sp):
 def test_every_opcode_lifts():
     # the table is dense (all 256 NMOS bytes defined); lifting any byte must
     # produce a record, never a silent skip. Unknown bytes are a hard error.
-    assert len(P.lifter.OPCODES) == 256
+    assert len(OPCODES) == 256
     mem = bytearray(0x10000)
     for op in range(256):
         mem[0x1000] = op
@@ -193,6 +257,10 @@ class _Bus(PcodeVM):
     """A VM that logs its memory accesses as ``(address, is_write)``."""
 
     __slots__ = ("log",)
+
+    def __init__(self, mem):
+        super().__init__(mem)
+        self.log = []
 
     def _rd(self, addr, sz):
         self.log.append((addr, False))
@@ -232,8 +300,8 @@ BUS = {
 @pytest.mark.parametrize("name", sorted(BUS))
 def test_dummy_accesses_are_the_vms_to_make(name, dummies):
     code, x, y, with_dummies, without = BUS[name]
-    vm = _Bus(H.image(bytes(code)))
-    vm.dummies, vm.log = dummies, []
+    vm = _Bus(image(bytes(code)))
+    vm.dummies = dummies
     vm.reg[1], vm.reg[2] = x, y
     vm.step(0x1000, {}, lift)
     assert vm.log == (with_dummies if dummies else without)

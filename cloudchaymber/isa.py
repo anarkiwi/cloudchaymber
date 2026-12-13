@@ -18,6 +18,8 @@ __all__ = [
     "OPCODES",
     "MODE_LEN",
     "STATUS_BITS",
+    "pack_status",
+    "unpack_status",
     "lift",
     "sentinel_lift",
     "bus_only",
@@ -29,6 +31,20 @@ __all__ = [
 OPCODES = dict(enumerate(map(tuple, _native.OPCODES)))
 #: The register file index and status-byte bit of each flag: C, Z, I, D, V, N.
 STATUS_BITS = ((8, 0), (9, 1), (10, 2), (11, 3), (13, 6), (14, 7))
+
+
+def pack_status(reg, fixed=0):
+    """The P byte of register file ``reg``'s flags (:data:`STATUS_BITS`), OR ``fixed``."""
+    return sum(reg[i] << b for i, b in STATUS_BITS) | fixed
+
+
+def unpack_status(p, reg):
+    """``reg`` with its flags (:data:`STATUS_BITS`) set from the P byte (or array) ``p``."""
+    for i, b in STATUS_BITS:
+        reg[i] = p >> b & 1
+    return reg
+
+
 #: Each P-Code register's offset and name, flags without the ``F``.
 REGISTER_NAMES = dict(_native.REGISTERS)
 

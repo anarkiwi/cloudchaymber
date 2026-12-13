@@ -8,6 +8,8 @@
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
   in certified runs.
 - `cloudchaymber.vsa`: exact value-set steps over the P-Code.
+- `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`) and its subroutine and
+  interrupt drivers.
 - `cloudchaymber.masks`, `cloudchaymber.strided`: address masks and strided intervals.
 
 ## Install
@@ -40,5 +42,5 @@ docker run --rm cloudchaymber
 
 ## Docs
 
-- [docs/isa.md](docs/isa.md): P-Code templates, crates, value sets
+- [docs/isa.md](docs/isa.md): P-Code templates, crates, value sets, the interpreter
 - [docs/flow.md](docs/flow.md): the dataflow framework, index ranges and the program protocol

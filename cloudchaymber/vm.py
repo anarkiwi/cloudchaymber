@@ -1,16 +1,26 @@
-"""Pure-Python raw-P-Code interpreter (no py65) plus control-flow drivers.
+"""A Python P-Code interpreter and its control-flow drivers.
 
-``PcodeVM`` executes the op lists produced by :func:`deity_informant.lifter.lift`
-against a flat 64 KiB address space. The ``run_sub`` / ``run_irq`` / ``run_irq_driven``
-helpers drive a subroutine call, an interrupt handler and interrupt-driven cadence as a
-6510 would.
+``PcodeVM`` executes the op lists of :func:`cloudchaymber.isa.lift` records against a flat
+64 KiB address space, compiling each record once into a Python function; subclasses observe or
+redirect its bus by overriding ``_rd``, ``_wr``, ``_push`` and ``_pull``. :func:`run_sub`,
+:func:`run_irq` and :func:`run_irq_driven` drive a subroutine call, an interrupt handler and
+interrupt-driven cadence as a 6510 would.
 """
 
 from __future__ import annotations
 
-from .lifter import bus_only, pack_status, unpack_status
+from .isa import bus_only, pack_status, unpack_status
 
-# ---- P-Code -> Python source (per-op line; exec'd into a closure) ------------
+__all__ = [
+    "PcodeVM",
+    "run_sub",
+    "run_irq",
+    "run_irq_driven",
+    "vector",
+    "bus_only",
+    "pack_status",
+    "unpack_status",
+]
 _BINOP = {
     "INT_ADD": "+",
     "INT_SUB": "-",
@@ -55,8 +65,11 @@ def _emit_line(mn, out, ins):
     raise NotImplementedError(mn)
 
 
-# ---- pure-Python P-Code interpreter (no py65) --------------------------------
 class PcodeVM:
+    """A 6510 over the 64 KiB ``mem``: registers ``reg`` (the P-Code register file), uniques
+    ``uniq`` and the ``cycles`` run; ``step`` runs one instruction, lifting (``lifter``, such
+    as :func:`cloudchaymber.isa.lift`) each ``(pc, bytes)`` once into ``cache``."""
+
     __slots__ = ("mem", "reg", "uniq", "cycles", "dummies")
 
     def __init__(self, mem_bytes):
@@ -93,7 +106,7 @@ class PcodeVM:
         ]
         src = "def _f(r,u,rd,wr):\n    " + ("\n    ".join(lines) or "pass") + "\n"
         ns = {}
-        exec(src, ns)  # noqa: S102 - generated straight-line P-Code, no user input
+        exec(src, ns)  # pylint: disable=exec-used
         f = rec[key] = ns["_f"]
         return f
 
@@ -136,7 +149,6 @@ class PcodeVM:
         self.cycles += cyc
         return ctrl, nxt
 
-    # ---- one 6502 instruction: run its P-Code and resolve the next PC --------
     def step(self, pc, cache, lifter):
         """Run the instruction at ``pc``; its next PC. Besides its P-Code's accesses it reads
         the byte after a one-byte opcode first, a taken branch's next byte (and unfixed target
@@ -209,7 +221,6 @@ class PcodeVM:
         self._push(self._status())
 
 
-# ---- control-flow drivers ----------------------------------------------------
 _GUARD = 8_000_000
 
 
@@ -289,8 +300,7 @@ def run_irq_driven(vm, handler, total, sources, cache, lifter, idle_pc=0):
         nxt = min(s["next"] for s in sources)
         if nxt >= total:
             return
-        if vm.cycles < nxt:
-            vm.cycles = nxt
+        vm.cycles = max(vm.cycles, nxt)
         idle_sp = reg[3]
         due = min((s for s in sources if s["next"] <= vm.cycles), key=lambda s: s["next"])
         pc = _take_irq(vm, handler, idle_pc, due["enter"])
