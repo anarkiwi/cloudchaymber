@@ -10,7 +10,8 @@ the instruction bytes each operand-derived constant comes from (`prov`). `isa.te
 binds those constants to the instruction bytes (`Template`, from two lifts under sentinel
 operands that must agree but for the bound constants). `isa.OPCODES` names each opcode's
 mnemonic and mode, `isa.MODE_LEN` each mode's length, `isa.STATUS_BITS` each flag's bit of the
-status byte, and `isa.bus_only(ops)` the ops that only drive the bus.
+status byte (`pack_status`, `unpack_status`), and `isa.bus_only(ops)` the ops that only drive
+the bus.
 
 The templates are generated from deity-informant's lifter (`lifter.template`), which stays
 their source: its `tools/gen_pcode.py` writes `crates/cloudchaymber-pcode/src/templates_gen.rs`
@@ -39,3 +40,16 @@ updates the 16 register sets in place and returns the successors `[(kind, target
 `kind` `EXEC`, `TAKEN` or `FALLTHRU`; `mem` offers `byte`, `word`, `load` and `store` over
 sets. On singletons a step is the interpreter's; on sets it holds every concrete outcome
 (`tests/test_vsa.py`).
+
+## Interpreter
+
+`cloudchaymber.vm.PcodeVM(mem)` runs lifted records in Python: `step(pc, cache, lifter)` lifts
+the instruction at `pc` once per `(pc, bytes)` into `cache` (so rewritten code is lifted again),
+runs its ops and returns the next PC, counting `cycles` with page-cross and branch penalties.
+With `dummies` set it also makes the NMOS bus's dummy accesses (the byte after a one-byte
+opcode, a taken branch's reads, a read-modify-write's first write); clear, it makes only the
+data accesses. A subclass observes or redirects the bus through `_rd`, `_wr`, `_push` and
+`_pull`. `run_sub` runs a subroutine to its balancing `RTS`, `run_irq` a handler to its `RTI`,
+and `run_irq_driven` interrupt sources with their periods, nesting where a handler clears I;
+a handler is an address or a resolver such as `vector(0xFFFE)`, read at each entry.
+`tests/test_vm.py` checks every opcode's step against `_native.Cpu`.
