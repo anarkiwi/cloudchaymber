@@ -1,0 +1,41 @@
+# Instruction semantics
+
+## P-Code
+
+`cloudchaymber.isa` holds every 6502/6510 opcode's P-Code, documented and undocumented, from
+the `cloudchaymber-pcode` crate's templates. `isa.lift(mem, pc)` gives one instruction's record:
+its ops (`[mnemonic, out, ins]`, varnodes `[space, offset, size]` with `c` constant, `r`
+register, `u` unique), length, base cycles, page-cross penalty, control transfer, stack use and
+the instruction bytes each operand-derived constant comes from (`prov`). `isa.template(op)`
+binds those constants to the instruction bytes (`Template`, from two lifts under sentinel
+operands that must agree but for the bound constants). `isa.OPCODES` names each opcode's
+mnemonic and mode, `isa.MODE_LEN` each mode's length, `isa.STATUS_BITS` each flag's bit of the
+status byte, and `isa.bus_only(ops)` the ops that only drive the bus.
+
+The templates are generated from deity-informant's lifter (`lifter.template`), which stays
+their source: its `tools/gen_pcode.py` writes `crates/cloudchaymber-pcode/src/templates_gen.rs`
+and `tools/gen_sem.py` writes `crates/cloudchaymber-sem/src/names_gen.rs`, and its CI checks
+both of the cloudchaymber version it pins with `--check`, and `isa.template` against
+`lifter.template` for every opcode.
+
+## Crates
+
+| Crate | What it holds |
+| --- | --- |
+| `cloudchaymber-pcode` | the compact P-Code IR, the generated templates and the reference interpreter (`Cpu`) |
+| `cloudchaymber-sem` | each opcode's roles, data dependences and bit-level dependence rules (`Sem::of`, `table()`), read off the templates |
+| `cloudchaymber-flow` | the dataflow worklist and fixpoint states (`Worklist`, `Fixpoint`, `Order`) |
+| `cloudchaymber-py` | the Python module `cloudchaymber._native`: `lift`, `Cpu`, `sem`, `flow.solve` |
+
+`_native.Cpu(reg, pc, cycles)` runs the interpreter over a 64K `bytearray`: `step` executes
+one instruction, `run` up to a count, a `JAM` raising or ending the run. `cargo run --release
+-p cloudchaymber-pcode --example bench` measures it (`crates/cloudchaymber-pcode/examples/fixtures/bsort.hex`).
+
+## Value sets
+
+`cloudchaymber.vsa` executes an opcode's P-Code over sets of values: a `w`-byte value is the
+set of integers it may hold, an int bitmask of `256**w` bits. `vsa.step(op, pc, regs, mem)`
+updates the 16 register sets in place and returns the successors `[(kind, targets, regs)]`,
+`kind` `EXEC`, `TAKEN` or `FALLTHRU`; `mem` offers `byte`, `word`, `load` and `store` over
+sets. On singletons a step is the interpreter's; on sets it holds every concrete outcome
+(`tests/test_vsa.py`).

@@ -1,18 +1,19 @@
 """Exact value-set semantics of the lifted 6502 pcode.
 
 A ``w``-byte value is the set of integers it may hold, as a Python int bitmask of ``256**w``
-bits. :func:`step` is ``deity_informant.vm.PcodeVM.step`` over such sets (identical on
-singletons), reading operand bytes through the lifter's ``prov`` tags.
+bits. :func:`step` is the reference interpreter's step (``_native.Cpu.step``) over such sets
+(identical on singletons), reading operand bytes through the templates' ``prov`` tags.
 """
 
 from functools import lru_cache
 
 import numpy as np
-from deity_informant.lifter import STATUS_BITS, bus_only, template
-
-from jennings.coverage._core import EXEC, FALLTHRU, TAKEN
+from .isa import STATUS_BITS, bus_only, template
 
 __all__ = [
+    "EXEC",
+    "TAKEN",
+    "FALLTHRU",
     "TOP8",
     "TOP16",
     "bits",
@@ -28,6 +29,9 @@ __all__ = [
     "step",
 ]
 
+#: The kinds of :func:`step`'s successors: an executed instruction's, a branch taken, a branch
+#: falling through (the bits of jennings' coverage maps).
+EXEC, TAKEN, FALLTHRU = 1, 4, 8
 TOP8 = (1 << 256) - 1
 TOP16 = (1 << 65536) - 1
 SP = 3

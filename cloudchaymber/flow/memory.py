@@ -6,7 +6,7 @@ give each memory operand (the value flow). Run facts reach an analysis only thro
 
 from __future__ import annotations
 
-from jennings import isa
+from .. import isa
 
 from .. import masks
 
@@ -39,7 +39,7 @@ class CodeOnly:
 
 
 class Facts(CodeOnly):
-    """The certified runs :class:`deity_informant.extents.Program` ``P``: per memory operand
+    """The certified runs of program ``P`` (docs/flow.md, *Programs*): per memory operand
     the bytes it holds in the runs, per indexed load per index its entry's (:func:`operand_values`),
     per store the bytes the bytes it writes hold (:func:`stored_values`).
     """

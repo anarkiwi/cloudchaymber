@@ -1,4 +1,4 @@
-"""The dataflow framework (``deity_informant.flow``): lattice laws, graphs, the solver forward
+"""The dataflow framework (``cloudchaymber.flow``): lattice laws, graphs, the solver forward
 and backward, edge refinement, call summaries, widening and the memory oracles."""
 
 import itertools
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deity_informant.flow import (
+from cloudchaymber.flow import (
     BYTES,
     Bits,
     ByteSet,
@@ -29,8 +29,8 @@ from deity_informant.flow import (
     check,
     solve,
 )
-from deity_informant.flow.memory import held_values, operand_values
-from deity_informant import ranges
+from cloudchaymber.flow.memory import held_values, operand_values
+from cloudchaymber import ranges
 
 RNG = random.Random(7)
 

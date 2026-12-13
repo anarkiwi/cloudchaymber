@@ -1,0 +1,90 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "cloudchaymber"
+version = "0.1.0"
+description = "6502/6510 instruction semantics and value flow: P-Code templates, opcode roles and dependences, a dataflow framework, index ranges and exact value-set steps."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Josh Bailey", email = "josh@overlyspecific.com" }]
+keywords = ["6502", "6510", "pcode", "dataflow", "abstract-interpretation", "value-set-analysis"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Operating System :: POSIX :: Linux",
+    "License :: OSI Approved :: Apache Software License",
+    "Topic :: Software Development :: Disassemblers",
+]
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0"]
+
+[project.urls]
+Homepage = "https://github.com/anarkiwi/cloudchaymber"
+Repository = "https://github.com/anarkiwi/cloudchaymber"
+
+[tool.maturin]
+manifest-path = "crates/cloudchaymber-py/Cargo.toml"
+module-name = "cloudchaymber._native"
+python-source = "."
+python-packages = ["cloudchaymber"]
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+timeout = 60
+timeout_method = "thread"
+
+[tool.coverage.run]
+source = ["cloudchaymber"]
+
+[tool.black]
+line-length = 100
+
+[tool.pylint.main]
+extension-pkg-allow-list = ["cloudchaymber._native"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint."messages control"]
+disable = [
+    "missing-module-docstring",
+    "missing-class-docstring",
+    "missing-function-docstring",
+    "too-few-public-methods",
+    "too-many-locals",
+    "too-many-branches",
+    "too-many-statements",
+    "too-many-return-statements",
+    "invalid-name",
+    "consider-using-f-string",
+    "too-many-instance-attributes",
+    "too-many-arguments",
+    "too-many-positional-arguments",
+    "too-many-lines",
+    "too-many-public-methods",
+    "protected-access",
+    "unused-argument",
+    "duplicate-code",
+]
+
+# Code here must not duplicate code its dependencies already export (pysayme).
+[tool.pysayme]
+roots = ["cloudchaymber", "tests"]
+behaviour = true
+
+[tool.pysayme.ignore-dists]
+pytest = "test runner: tests call it, they do not reimplement it"
+pytest-xdist = "test runner plugin"
+pytest-cov = "test runner plugin"
+pytest-timeout = "test runner plugin"
+black = "formatter, never imported"
+pylint = "linter, never imported"
+maturin = "native build tool, never imported"
+pysayme = "the gate itself"

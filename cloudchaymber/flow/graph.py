@@ -9,7 +9,7 @@ from __future__ import annotations
 import collections
 from functools import cached_property
 
-from jennings import isa
+from .. import isa
 
 from .semantics import of, role
 
@@ -169,7 +169,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
 
     @classmethod
     def of_facts(cls, P):
-        """The certified runs' graph of :class:`deity_informant.extents.Program` ``P``: each
+        """The certified runs' graph of program ``P`` (docs/flow.md, *Programs*): each
         executed instruction in each form its fetches held, over the executed edges, its
         ``exits`` the instructions ending a call (``RTS``, ``RTI``, ``BRK``) with no edge."""
         forms = {}

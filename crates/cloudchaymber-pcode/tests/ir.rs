@@ -1,5 +1,5 @@
-use di_pcode::ir::{c, cs, m, r, u};
-use di_pcode::{
+use cloudchaymber_pcode::ir::{c, cs, m, r, u};
+use cloudchaymber_pcode::{
     decode_range, instantiate, reg, Bus, Cpu, Ctrl, CtrlKind, Jam, Op, Opc, Operands, Pen, PenKind,
     Slot, Space, Template, Vn, MAX_OPS, OPS, TEMPLATES, UNIQUE_SIZE,
 };
@@ -90,7 +90,7 @@ fn instantiate_binds_operand_slots() {
         .iter()
         .flat_map(|op| op.inputs().to_vec())
         .filter(|v| v.slot() == Slot::Word)
-        .map(di_pcode::Vn::off)
+        .map(cloudchaymber_pcode::Vn::off)
         .collect();
     assert_eq!(words, [0x12f0, 0x12f0]);
     assert_eq!(lda.pen(), Pen::Ax(0x12f0));

@@ -457,6 +457,8 @@ def _linked(s, o, a, code):
     links = s.links[1]
     if a in IX:
         return links.get(a)
+    if a != "M":
+        return None
     via = o.m[2]
     if via == "stack":
         return links.get(("s", len(s.stack) - 1))
@@ -952,6 +954,6 @@ def of_lift(
 
 def of_facts(P):
     """:class:`Code` of the value flow of the certified runs
-    :class:`deity_informant.extents.Program` ``P``: its graph ``P.graph`` with its calls
+    program ``P`` (docs/flow.md, *Programs*): its graph ``P.graph`` with its calls
     (:meth:`.flow.graph.Graph.called`), each memory operand its values in the runs."""
     return Code(P.graph.called(), oracles.Facts(P))

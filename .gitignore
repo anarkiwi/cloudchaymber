@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+.coverage.*
+build/
+dist/
+wheels/
+
+# local artifacts and caches
+.venv/
+out/
+
+# agent worktrees / local harness state
+.claude/
+.nfs*
+
+# rust
+target/
+*.so

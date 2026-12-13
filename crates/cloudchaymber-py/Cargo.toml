@@ -1,0 +1,20 @@
+[package]
+name = "cloudchaymber-py"
+description = "cloudchaymber's native module for Python: P-Code templates, the reference interpreter, opcode semantics and the dataflow worklist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+cloudchaymber-pcode = { path = "../cloudchaymber-pcode" }
+cloudchaymber-flow = { path = "../cloudchaymber-flow" }
+cloudchaymber-sem = { path = "../cloudchaymber-sem" }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }

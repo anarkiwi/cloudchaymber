@@ -1,4 +1,4 @@
-//! Reference interpreter over the IR, step-for-step equal to `deity_informant.vm.PcodeVM`.
+//! Reference interpreter over the IR, step-for-step equal to deity-informant's `vm.PcodeVM`.
 
 use crate::ir::{
     binop, CtrlKind, Insn, Op, Opc, Operands, PenKind, Template, Vn, FILE, IMM, SLOT_BASE,

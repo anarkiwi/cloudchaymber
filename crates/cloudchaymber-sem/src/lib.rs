@@ -1,5 +1,5 @@
 //! Each 6502/6510 opcode's roles, data dependences and bit-level dependence rules, read off
-//! the P-Code templates di-pcode holds (`deity_informant.lifter.template`).
+//! the P-Code templates cloudchaymber-pcode holds (`cloudchaymber.isa.template`).
 //!
 //! Locations an opcode reads and writes are symbols: register `r < 16` (a P-Code register
 //! offset), [`O1`]/[`O2`] the operand bytes, [`LOAD0`]` + k` the byte of the k-th data load.
@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use di_pcode::{CtrlKind, Op, Opc, Slot, Space, Template, Vn};
+use cloudchaymber_pcode::{CtrlKind, Op, Opc, Slot, Space, Template, Vn};
 
 #[rustfmt::skip]
 mod names_gen;
@@ -48,7 +48,7 @@ pub fn register_name(r: u8) -> String {
         .map_or_else(|| format!("r{r}"), |(_, n)| n.to_string())
 }
 
-/// An expression an output is defined by, as `deity_informant.flow.semantics` spells it.
+/// An expression an output is defined by, as `cloudchaymber.flow.semantics` spells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tree {
     /// A register's value at the instruction's start.
@@ -101,7 +101,7 @@ pub enum Bitwise {
 }
 
 /// The value class of what an opcode computes, with its parameter
-/// (`deity_informant.flow.semantics.role`).
+/// (`cloudchaymber.flow.semantics.role`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Load(u8),
@@ -200,7 +200,7 @@ pub enum Kind {
     Jam,
 }
 
-/// Everything di-sem knows of one opcode.
+/// Everything cloudchaymber-sem knows of one opcode.
 #[derive(Clone, Debug)]
 pub struct Sem {
     pub kind: Kind,

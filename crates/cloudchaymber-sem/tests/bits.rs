@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use di_pcode::{reg, Cpu, Op, Opc, Operands, Template};
-use di_sem::{bus_only, BitRule, Sem, Value, LOAD0, NO_GATE, O1, O2, PC_OUT, STORE0};
+use cloudchaymber_pcode::{reg, Cpu, Op, Opc, Operands, Template};
+use cloudchaymber_sem::{bus_only, BitRule, Sem, Value, LOAD0, NO_GATE, O1, O2, PC_OUT, STORE0};
 
 struct Mem {
     seed: u64,
@@ -20,7 +20,7 @@ fn mix(mut x: u64) -> u64 {
     x
 }
 
-impl di_pcode::Bus for Mem {
+impl cloudchaymber_pcode::Bus for Mem {
     fn read(&mut self, addr: u16) -> u8 {
         self.reads.push(addr);
         self.over
@@ -80,11 +80,11 @@ fn run(op: u8, regs: [u8; 16], b: [u8; 2], seed: u64, over: &HashMap<u16, u8>) -
                 stores.push(a);
             }
         }
-        if p.out.space() == di_pcode::Space::Reg {
+        if p.out.space() == cloudchaymber_pcode::Space::Reg {
             outs.insert(p.out.off() as u8, cpu.r(p.out.off() as usize));
         }
     }
-    if let di_pcode::CtrlKind::Br { flag, .. } = t.ctrl {
+    if let cloudchaymber_pcode::CtrlKind::Br { flag, .. } = t.ctrl {
         outs.insert(PC_OUT, cpu.r(flag as usize));
     }
     Run {
@@ -254,7 +254,13 @@ fn shifts_and_rotates_move_bits() {
 
 #[test]
 fn roles_name_value_classes() {
-    assert_eq!(Sem::of(0x29).role.value, Value::Logic(di_sem::Bitwise::And));
+    assert_eq!(
+        Sem::of(0x29).role.value,
+        Value::Logic(cloudchaymber_sem::Bitwise::And)
+    );
     assert_eq!(Sem::of(0xE6).role.mstep, 1);
-    assert_eq!(Sem::of(0x48).role.stack, Some(di_sem::Stack::Push));
+    assert_eq!(
+        Sem::of(0x48).role.stack,
+        Some(cloudchaymber_sem::Stack::Push)
+    );
 }

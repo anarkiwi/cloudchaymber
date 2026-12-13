@@ -1,5 +1,5 @@
 """The dataflow solver: a fixpoint of a transfer over a :class:`.graph.Graph` (docs/flow.md),
-its worklist native (``_native.flow``, on the di-flow crate).
+its worklist native (``_native.flow``, on the cloudchaymber-flow crate).
 
 ``transfer(n, state)`` gives ``[(tag, out)]``, one out-state per form of node ``n`` (tag
 ``"return"``: a return to its callers); ``refine(n, tag, q, out, state)`` the state on the edge

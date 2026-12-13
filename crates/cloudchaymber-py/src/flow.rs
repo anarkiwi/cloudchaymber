@@ -1,7 +1,7 @@
-//! `deity_informant.flow.solve`'s worklist on di-flow: the fixpoint of a Python transfer over a
+//! `cloudchaymber.flow.solve`'s worklist on cloudchaymber-flow: the fixpoint of a Python transfer over a
 //! `flow.graph.Graph`, its states, lattice and transfers Python's, joined and stepped here.
 
-use di_flow::{Order, Worklist};
+use cloudchaymber_flow::{Order, Worklist};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};

@@ -1,8 +1,9 @@
-//! The dataflow solver's core, shared by the analyses of deity-informant: a worklist in one of
+//! The dataflow solver's core, shared by the value-flow analyses: a worklist in one of
 //! the solver's orders ([`Worklist`]) and the states of a fixpoint ([`Fixpoint`]), each key's
 //! state joined from what reaches it and requeued only when it changes. The transfers, the
-//! lattices and the graphs are the clients': `deity_informant.flow.solve` (through
-//! `_native.flow`) and di-lift's value-set analysis. Opcode semantics are di-sem's.
+//! lattices and the graphs are the clients': `cloudchaymber.flow.solve` (through
+//! `_native.flow`) and deity-informant's value-set analysis. Opcode semantics are
+//! cloudchaymber-sem's.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;

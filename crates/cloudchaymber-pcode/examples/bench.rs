@@ -1,13 +1,13 @@
 //! Decode+instantiate throughput and interpreter instructions/s over a 64 KiB image.
 //!
-//! `cargo run --release -p di-pcode --example bench -- [WORKLOAD] [STEPS] [PC]`. `WORKLOAD`
-//! is `sort` (default: `tests/fixtures/bsort.hex` from $1040), `random` (a seeded random
+//! `cargo run --release -p cloudchaymber-pcode --example bench -- [WORKLOAD] [STEPS] [PC]`. `WORKLOAD`
+//! is `sort` (default: `examples/fixtures/bsort.hex` from $1040), `random` (a seeded random
 //! image with every JAM opcode replaced by NOP) or a 64 KiB image file. A JAM (e.g. one the
 //! program stores) is stepped over.
 
 use std::time::Instant;
 
-use di_pcode::{decode_range, Cpu, CtrlKind, Template, MAX_OPS};
+use cloudchaymber_pcode::{decode_range, Cpu, CtrlKind, Template, MAX_OPS};
 
 fn random_image(mut s: u64) -> Box<[u8; 0x10000]> {
     let mut m = Box::new([0u8; 0x10000]);
@@ -53,10 +53,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let workload = args.get(1).map_or("sort", |s| s.as_str());
     let (mut mem, entry) = match workload {
-        "sort" => (
-            hex_image(include_str!("../../../tests/fixtures/bsort.hex")),
-            0x1040,
-        ),
+        "sort" => (hex_image(include_str!("fixtures/bsort.hex")), 0x1040),
         "random" => (random_image(0x9e37_79b9_7f4a_7c15), 0x1000),
         p => {
             let img = std::fs::read(p).expect("read IMAGE");

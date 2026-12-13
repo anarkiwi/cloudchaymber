@@ -1,15 +1,12 @@
-"""Opcode roles, dependences and values from the P-Code (``deity_informant.flow.semantics``),
-checked against jennings' per-instruction data flow, the mnemonic tables they replace and a
-concrete run of the 6510 SLEIGH module's P-Code."""
-
-import random
+"""Opcode roles, dependences and values from the P-Code (``cloudchaymber.flow.semantics``),
+checked against the mnemonic tables they replace and concrete runs of the reference
+interpreter (``_native.Cpu``)."""
 
 import numpy as np
 import pytest
-from jennings import dataflow, isa
-from pcode_eval import Machine
 
-from deity_informant.flow import semantics
+from cloudchaymber import _native, isa
+from cloudchaymber.flow import semantics
 
 #: The index-range analysis' mnemonic tables the roles replace, as they were.
 LOADS = {"LDA": "A", "LDX": "X", "LDY": "Y"}
@@ -111,41 +108,6 @@ def test_each_opcode_takes_the_class_the_mnemonic_tables_gave_it(op):
         assert (flag, r.ctrl[2]) == BRANCHES[mn]
 
 
-def _instance(op, nl, ns, operands):
-    loads = [0x10000 + k for k in range(nl)]
-    stores = [0x20000 + k for k in range(ns)]
-    return semantics.instance(op, loads, stores, operands)
-
-
-@pytest.mark.parametrize("op", range(256))
-def test_each_opcode_depends_as_jennings_flow_says(op):
-    """Every opcode's outputs, their inputs and order, and its accesses' address inputs are
-    jennings ``dataflow.flow``'s at random operands, slot counts and patched operand bytes."""
-    rng = random.Random(op)
-    n = isa.MODE_LEN[isa.OPCODES[op][1]]
-    for _ in range(6):
-        pc = rng.randrange(0x200, 0xFF00)
-        mem = bytearray(rng.randbytes(0x10000))
-        mem[pc] = op
-        nl, ns = rng.randrange(4), rng.randrange(3)
-        operands = {k: pc + k for k in range(1, n) if rng.random() < 0.5}
-        adr = []
-        want = dataflow.flow(
-            bytes(mem),
-            pc,
-            [0x10000 + k for k in range(nl)],
-            [0x20000 + k for k in range(ns)],
-            operands,
-            adr,
-            addressed=False,
-        )
-        defs, acc = _instance(op, nl, ns, operands)
-        assert list(defs) == list(want) and defs == {o: set(i) for o, i in want.items()}
-        assert [(s, at, ins) for s, at, ins, _ in acc] == [(s, a, set(i)) for s, a, i in adr]
-        for (_, _, ins, ptr), (_, _, i) in zip(acc, adr):
-            assert ptr == sorted(x for x in i if isinstance(x, int) and 0x10000 <= x < 0x20000)
-
-
 def test_a_role_reads_and_writes_its_registers():
     """``LDA (zp),Y`` reads Y and loads, writing A, N and Z; ``PHA`` pushes A; ``STA abs``
     stores A; ``INC abs`` reads, modifies and writes its byte."""
@@ -163,58 +125,72 @@ MODELLED = [
     op for op in range(256) if any(d is not None for d in semantics.values(op).outs.values())
 ]
 #: Where the concrete runs place the data byte ``M``: an indirect mode's pointer at every
-#: zero-page byte (and the byte after, which SLEIGH reads unwrapped), its data after it;
-#: every other mode's at every address it may read. ``B`` reads 1, as a pushed status has it.
+#: zero-page byte, its data after it; every other mode's at every address it may read. The
+#: operand bytes are ``$10 $20``. ``B`` reads 1, as a pushed status has it.
 POINTER = 0x3030
 LANES = 256
+CODE = 0x1000
+#: The register file index of each input and output the value tables name.
+REG = {"A": 0, "X": 1, "Y": 2, "SP": 3, "C": 8, "Z": 9, "I": 10, "D": 11, "V": 13, "N": 14}
 
 
-def _concrete(ctx6510, op, env):
-    """Per output of ``op`` its values over the input arrays ``env`` by running the SLEIGH
-    module's P-Code (``tests/pcode_eval.py``) one immediate at a time."""
+def _address(mode, x, y, sp, push):
+    """The address an instruction of ``mode`` with operand bytes ``$10 $20`` stores at."""
+    if push:
+        return 0x100 + sp
+    return {
+        "zp": 0x10,
+        "zpx": (0x10 + x) & 0xFF,
+        "zpy": (0x10 + y) & 0xFF,
+        "abs": 0x2010,
+        "absx": 0x2010 + x,
+        "absy": 0x2010 + y,
+        "indx": POINTER,
+        "indy": POINTER + y,
+    }[mode]
+
+
+def _concrete(op, env):
+    """Per output of ``op`` its values over the input arrays ``env``, one interpreter run per
+    lane; ``S`` the byte it stores."""
     mode = isa.OPCODES[op][1]
-    reg = {k: v.offset for k, v in ctx6510.registers.items()}
-    if mode == "imm":
-        groups = [(env["M"] == m, bytes([op, m])) for m in np.unique(env["M"])]
-    else:
-        groups = [(np.ones(LANES, bool), bytes([op, 0x10, 0x20])[: isa.MODE_LEN[mode]])]
-    got = {}
-    for lanes, code in groups:
-        ops = ctx6510.translate(code, 0x1000, 0, 0, 1).ops
-        n = int(lanes.sum())
-        vm = Machine(n)
-        regs, ram = vm.spaces["register"], vm.spaces["RAM"]
-        for k in ("A", "X", "Y", "N", "V", "D", "I", "Z", "C"):
-            regs[reg[k]] = env[k][lanes].astype(np.uint64)
-        regs[reg["S"]], regs[reg["SH"]] = env["SP"][lanes].astype(np.uint64), np.ones(n)
-        regs[reg["B"]] = np.ones(n, np.uint64)
-        m = env["M"][lanes].astype(np.uint64)
+    push = semantics.role(op).stack == "push"
+    got = {k: np.zeros(LANES, np.int64) for k in (*REG, "S")}
+    for lane in range(LANES):
+        m = int(env["M"][lane])
+        mem = bytearray(0x10000)
         if mode in semantics.INDIRECT:
-            for a in range(0x101):
-                ram[a] = np.full(n, POINTER >> 8, np.uint64)
-            data = range(POINTER, POINTER + 0x100)
+            mem[0:0x101] = bytes([POINTER >> 8]) * 0x101
+            mem[POINTER : POINTER + 0x100] = bytes([m]) * 0x100
         else:
-            data = [*range(0x201), *range(0x2010, 0x2110)]
-        for a in data:
-            ram[a] = m
-        assert (vm.run(ops) == len(ops)).all()
-        out = {k: regs[reg[k]] for k in ("A", "X", "Y", "C", "Z", "I", "D", "V", "N")}
-        out["SP"], out["S"] = regs[reg["S"]], getattr(vm, "stored", np.zeros(n, np.uint64))
-        for k, v in out.items():
-            got.setdefault(k, np.zeros(LANES, np.int64))[lanes] = np.asarray(v, np.int64) & 0xFF
+            mem[0:0x201] = bytes([m]) * 0x201
+            mem[0x2010:0x2110] = bytes([m]) * 0x100
+        code = bytes([op, m]) if mode == "imm" else bytes([op, 0x10, 0x20])
+        mem[CODE : CODE + isa.MODE_LEN[mode]] = code[: isa.MODE_LEN[mode]]
+        reg = [0] * 16
+        for k, i in REG.items():
+            reg[i] = int(env[k][lane])
+        reg[12] = 1
+        cpu = _native.Cpu(reg, CODE)
+        cpu.step(mem)
+        x, y, sp = (int(env[k][lane]) for k in ("X", "Y", "SP"))
+        for k, i in REG.items():
+            got[k][lane] = cpu.reg[i]
+        if semantics.values(op).outs.get("S") is not None:
+            got["S"][lane] = mem[_address(mode, x, y, sp, push)]
     return got
 
 
 @pytest.mark.parametrize("op", MODELLED, ids=lambda op: f"{op:02X}")
-def test_each_value_table_agrees_with_a_concrete_run_of_its_p_code(ctx6510, op):
+def test_each_value_table_agrees_with_a_concrete_run_of_its_p_code(op):
     """Each modelled output of an opcode's compiled tables (:func:`semantics.table`, else
-    :func:`semantics.evaluate`) equals what its SLEIGH P-Code computes from the same
+    :func:`semantics.evaluate`) equals what the reference interpreter computes from the same
     registers, flags (the decimal mode among them) and data byte, every data byte taken."""
     rng = np.random.default_rng(op)
     env = {k: rng.integers(0, 256, LANES) for k in ("A", "X", "Y", "SP")}
     env |= {k: rng.integers(0, 2, LANES) for k in semantics.FLAG_INPUTS}
     env["M"] = rng.permutation(LANES)
-    want = _concrete(ctx6510, op, env)
+    want = _concrete(op, env)
     v = semantics.values(op)
     for o, axes in v.outs.items():
         if axes is None:
@@ -274,10 +250,10 @@ def test_an_image_past_its_limit_or_of_no_values_is_every_or_no_value():
     sbx = semantics.opcode("SBX", "imm")
     every = tuple(semantics.top(a) for a in semantics.values(sbx).inputs)
     outs, rel = semantics.image(sbx, every)
-    assert outs["X"] == semantics.top("X") and outs["N"] == 3 and rel == {}
+    assert outs["X"] == semantics.top("X") and outs["N"] == 3 and not rel
     small = (1 << 0x62, 1 << 0x62, 1 << 0x31)
     assert semantics.image(sbx, small)[0]["X"] == 1 << 0x31
     adc = semantics.opcode("ADC", "abs")
     v = semantics.values(adc)
     outs, rel = semantics.image(adc, tuple(0 if a == "M" else semantics.top(a) for a in v.inputs))
-    assert all(x == 0 for x in outs.values()) and rel == {}
+    assert all(x == 0 for x in outs.values()) and not rel

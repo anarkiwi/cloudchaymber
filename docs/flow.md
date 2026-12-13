@@ -1,9 +1,9 @@
 # Dataflow framework
 
-`deity_informant.flow` is the one framework the analyses of a program and of its certified
-runs are written on: the index ranges and value flow (`ranges`), the reaching definitions,
-types and copies of table extents (`extents`), and the stored-first bytes of the C generator
-(`cgen.stored_first`).
+`cloudchaymber.flow` is the one framework the analyses of a program and of its certified
+runs are written on: the index ranges and value flow (`cloudchaymber.ranges`) here, and in
+deity-informant the reaching definitions, types and copies of table extents (`extents`) and
+the stored-first bytes of the C generator (`cgen.stored_first`).
 
 | Module | What it holds |
 | --- | --- |
@@ -15,21 +15,20 @@ types and copies of table extents (`extents`), and the stored-first bytes of the
 
 ## Semantics
 
-`semantics.deps(op)` runs an opcode's P-Code (`lifter.template`) symbolically once: every
+`semantics.deps(op)` runs an opcode's P-Code (`isa.template`, [isa](isa.md)) symbolically once: every
 register, flag and data byte it sets maps to the registers, flags, loaded bytes and operand
 bytes its value came from, in the order the P-Code sets them, and each data access to the
 inputs of its address. A loaded byte is a slot `("L", k)` (the `k`-th byte its data loads
 read), a stored one `("S", k)`, an operand byte `("O", offset)`. A load's value depends only on
 the bytes it reads, a store's byte only on the value stored, and the bus-only accesses
-(`lifter.bus_only`) have no data use. `semantics.instance(op, loads, stores, operands)` binds
+(`isa.bus_only`) have no data use. `semantics.instance(op, loads, stores, operands)` binds
 the slots at an instruction: the locations its accesses reached (a slot past them is none) and
-the operand bytes a store may patch. It is jennings `dataflow.flow` without lifting each
-instruction again.
+the operand bytes a store may patch, without lifting each instruction again.
 
 `semantics.role(op)` reads the opcode's roles off the same run: its mnemonic, mode and length,
 the registers and flags it reads and writes, its data loads and stores (none through the stack
 pointer), whether it stores where it loads, its stack use (`push`, `pull`), its control kind
-(`lifter.Template.ctrl`), whether it sets the carry from a register it leaves (`compares`), the
+(`isa.Template.ctrl`), whether it sets the carry from a register it leaves (`compares`), the
 register a store copies (`stored`), the step a stored byte takes from the loaded one (`mstep`),
 whether a store's address may take the stored value (`wild`: `SHA`, `SHX`, `SHY`, `TAS` on a
 page cross), the outputs it sets to constants (`const`), and its value class:
@@ -51,8 +50,9 @@ page cross), the outputs it sets to constants (`const`), and its value class:
 
 Whether an operation's result is a new value or a copy of an input's (`semantics.DERIVED`)
 stays a mnemonic set: it decides where a value flow edge ends, not what the value is.
-`tests/test_flow_semantics.py` checks every opcode's dependences against jennings
-`dataflow.flow` and its roles against the mnemonic tables they replace.
+`tests/test_flow_semantics.py` checks every opcode's roles against the mnemonic tables they
+replace and its value tables against the reference interpreter; `tests/test_sem.py` checks
+the Rust reading of the same templates (`cloudchaymber-sem`) against this one.
 
 ## Values
 
@@ -117,10 +117,10 @@ writes keeps each caller's values across its call. The code ranges are the lift'
 ## Solving
 
 The worklist is native: `solve` hands the graph, the lattice and the client's functions to
-`_native.flow.solve`, which steps it on the di-flow crate's `Worklist` (*Layout* in
-[native](native.md)) and calls back into Python for each transfer, refinement, join, widening
-and summary; the states stay Python values. di-lift's value-set analysis (`vsa`) runs on the
-same crate's `Fixpoint`.
+`_native.flow.solve`, which steps it on the `cloudchaymber-flow` crate's `Worklist` and calls
+back into Python for each transfer, refinement, join, widening and summary; the states stay
+Python values. deity-informant's native value-set analysis runs on the same crate's
+`Fixpoint`.
 
 `solve(graph, lattice, transfer, init, direction, refine=, calls=, widen=, order=, orphans=)`
 gives the fixpoint of `transfer(node, state) -> [(tag, out)]` (one out-state per form; tag
@@ -133,7 +133,7 @@ postorder), `fifo`, `lifo` (a stack of every change); `orphans` starts every nod
 reached node leads to, again after each fixpoint. The `Result` gives `IN`, `edge(node,
 successor)`, `exit` per callee and `stats`, the steps per node.
 
-The clients:
+The clients (all but the first in deity-informant):
 
 - **Code ranges and value flow** (`ranges`): forward over `of_lift` or `of_facts` with
   `RegState`, calls by summaries, branch edges refined (a table load's rows narrow its index),
@@ -156,3 +156,24 @@ per indexed load a row of its entries' bytes per index (`operand_values`), and p
 the bytes the bytes it writes hold (`stored_values`, the facts' cells): a store's byte is one
 of them. `check(ranges,
 observed)` lists the sites a run indexes outside their code range.
+
+## Programs
+
+`Graph.of_facts`, `memory.Facts`, `memory.operand_values`, `memory.stored_values`,
+`memory.held_values` and `ranges.of_facts` read a program's certified runs from an object `P`
+holding:
+
+| Attribute | What it holds |
+| --- | --- |
+| `insn` | `{pc: [{"mn", "mode"}]}`: each executed instruction's forms |
+| `succ` | `{pc: {pc}}`: the executed edges |
+| `entries` | the entry points |
+| `mem`, `memories` | the start image, and each start state's image |
+| `stored` | the addresses some run stores |
+| `volatile` | `[(lo, hi)]` ranges of no followed value (`hi` exclusive) |
+| `accesses(pc)` | `[(slot, store, addresses)]`: each data access slot of an instruction |
+| `f.cells`, `f.fetches` | per stored address the values it holds, and per stored code byte the values it is fetched with |
+| `f.states`, `f.state_slots` | per start state `{(pc, store): addresses}` of the last slot, and per slot `{(pc, store, i): addresses}` (None where the facts keep none) |
+| `graph` | `Graph.of_facts(P)`, for `ranges.of_facts` |
+
+deity-informant's `extents.Program` is one; `tests/runs.py` records one from concrete runs.

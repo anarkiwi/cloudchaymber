@@ -1,4 +1,4 @@
-"""Each opcode's roles and dependences, compiled once from its P-Code (:func:`lifter.template`).
+"""Each opcode's roles and dependences, compiled once from its P-Code (:func:`isa.template`).
 
 Slots: ``("L", k)`` the k-th loaded data byte, ``("S", k)`` the k-th stored one, ``("O", off)``
 an operand byte; :func:`instance` binds them at an instruction (docs/flow.md, *Semantics*).
@@ -11,18 +11,13 @@ from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
-from jennings import isa
 
-from .. import lifter
+from .. import isa
 
 __all__ = ["DERIVED", "REGISTERS", "Role", "UNKNOWN", "deps", "instance", "of", "role", "roles"]
 
 #: P-Code register offset to its name, flags without the ``F``.
-REGISTERS = {
-    vn[1]: name[1:] if len(name) == 2 and name[0] == "F" else name
-    for name, vn in vars(lifter).items()
-    if isinstance(vn, list) and len(vn) == 3 and vn[0] == "r"
-}
+REGISTERS = isa.REGISTER_NAMES
 DATA = ("A", "X", "Y")
 #: Mnemonics whose value outputs are new values, not a copy of an input's: value semantics.
 DERIVED = frozenset(
@@ -90,8 +85,8 @@ class _Exec:  # pylint: disable=too-few-public-methods
 def _compile(op):
     """``(outs, addrs, trees)`` of ``op``: inputs per output in P-Code order, ``[(store, slot,
     inputs, by the stack pointer)]`` per data byte, the expression defining each output."""
-    t = lifter.template(op)
-    dummy = lifter.bus_only(t.ops)
+    t = isa.template(op)
+    dummy = isa.bus_only(t.ops)
     ex = _Exec(t)
     outs, trees, addrs = {}, {}, []
     nl = ns = 0
@@ -263,7 +258,7 @@ def _value(trees, writes, stack, ctrl, stored):  # pylint: disable=too-many-retu
 def role(op):
     """The :class:`Role` of opcode ``op`` (its value classes: docs/flow.md, *Semantics*)."""
     mn, mode = isa.OPCODES[op]
-    t = lifter.template(op)
+    t = isa.template(op)
     outs, addrs, trees = _compile(op)
     writes = frozenset(o for o in outs if isinstance(o, str) and o != "PC")
     reads = frozenset(
@@ -370,9 +365,9 @@ def _vkey(vn):
 
 @lru_cache(maxsize=None)
 def values(op):  # pylint: disable=too-many-locals,too-many-branches
-    """The :class:`Values` of opcode ``op``, compiled from its P-Code (:func:`lifter.template`)."""
-    t = lifter.template(op)
-    dummy = lifter.bus_only(t.ops)
+    """The :class:`Values` of opcode ``op``, compiled from its P-Code (:func:`isa.template`)."""
+    t = isa.template(op)
+    dummy = isa.bus_only(t.ops)
     mode = isa.OPCODES[op][1]
     env, dep, steps, loads, stores = {}, {}, [], [], []
     nslot = 0

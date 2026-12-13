@@ -1,6 +1,6 @@
 [package]
-name = "di-flow"
-description = "The dataflow solver's worklist and fixpoint states, shared by deity-informant's analyses"
+name = "cloudchaymber-flow"
+description = "The dataflow solver's worklist and fixpoint states, shared by the value-flow analyses"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

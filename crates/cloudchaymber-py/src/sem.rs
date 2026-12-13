@@ -1,7 +1,9 @@
-//! di-sem's tables for Python: each opcode's dependences, roles and bit rules in the symbols
-//! `deity_informant.flow.semantics` speaks.
+//! cloudchaymber-sem's tables for Python: each opcode's dependences, roles and bit rules in the symbols
+//! `cloudchaymber.flow.semantics` speaks.
 
-use di_sem::{register_name, Bitwise, Sem, Stack, Tree, Value, LOAD0, O1, PC_OUT, STORE0};
+use cloudchaymber_sem::{
+    register_name, Bitwise, Sem, Stack, Tree, Value, LOAD0, O1, PC_OUT, STORE0,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyTuple};
 
@@ -111,7 +113,7 @@ fn value<'py>(py: Python<'py>, v: &Value) -> PyResult<(&'static str, Bound<'py, 
     })
 }
 
-/// di-sem's table of opcode `op`: `deps`, `addrs` and `role` as `semantics.deps` and
+/// cloudchaymber-sem's table of opcode `op`: `deps`, `addrs` and `role` as `semantics.deps` and
 /// `semantics.role` give them (`role` without its control, which `ctrl` names), `trees`,
 /// the taint's `kind`, `len`, `outs`, `vals`, `load_addr` and `store_addr` as symbol masks,
 /// and `bits` as `(dst, src, rows, gate)`.

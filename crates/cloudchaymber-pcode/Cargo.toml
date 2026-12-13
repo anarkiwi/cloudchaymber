@@ -1,6 +1,6 @@
 [package]
-name = "di-pcode"
-description = "Compact 6502/6510 P-Code IR templated from deity-informant's lifter, and its reference interpreter"
+name = "cloudchaymber-pcode"
+description = "Compact 6502/6510 P-Code IR templated from deity-informant's lifter (generated there), and its reference interpreter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
