@@ -1,0 +1,26 @@
+[workspace]
+members = [
+    "crates/cloudchaymber-pcode",
+    "crates/cloudchaymber-sem",
+    "crates/cloudchaymber-flow",
+    "crates/cloudchaymber-py",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Josh Bailey <josh@overlyspecific.com>"]
+repository = "https://github.com/anarkiwi/cloudchaymber"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Local edit/build/test cycle: `maturin build --profile dev-release`.
+[profile.dev-release]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true

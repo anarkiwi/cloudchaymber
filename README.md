@@ -1,0 +1,44 @@
+# cloudchaymber
+
+6502/6510 instruction semantics and value flow for Python, with a Rust core.
+
+- `cloudchaymber.isa`: every opcode's P-Code templates, records and tables.
+- `cloudchaymber.flow`: opcode roles and dependences, lattices, control-flow graphs, a
+  dataflow solver and memory oracles.
+- `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
+  in certified runs.
+- `cloudchaymber.vsa`: exact value-set steps over the P-Code.
+- `cloudchaymber.masks`, `cloudchaymber.strided`: address masks and strided intervals.
+
+## Install
+
+```
+pip install cloudchaymber
+```
+
+Wheels carry the native extension (`cloudchaymber._native`, abi3). From source:
+`maturin develop` (needs a Rust toolchain).
+
+## Use
+
+```python
+from cloudchaymber import isa, ranges
+from cloudchaymber.flow import semantics
+
+isa.template(0xB1)          # LDA (zp),Y's P-Code
+semantics.role(0xB1)        # its roles
+code = ranges.of_lift(image, starts, constant, jumps, sets, funcs, entries)
+ranges.index_ranges(code)   # {pc: Range} per indexed instruction
+```
+
+## Test
+
+```
+docker build -f docker/Dockerfile -t cloudchaymber .
+docker run --rm cloudchaymber
+```
+
+## Docs
+
+- [docs/isa.md](docs/isa.md): P-Code templates, crates, value sets
+- [docs/flow.md](docs/flow.md): the dataflow framework, index ranges and the program protocol

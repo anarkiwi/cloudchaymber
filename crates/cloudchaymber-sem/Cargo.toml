@@ -1,0 +1,11 @@
+[package]
+name = "cloudchaymber-sem"
+description = "Each 6502/6510 opcode's roles, data dependences and bit-level dependence rules, read off the P-Code templates of cloudchaymber-pcode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+cloudchaymber-pcode = { path = "../cloudchaymber-pcode" }
