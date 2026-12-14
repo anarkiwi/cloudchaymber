@@ -9,7 +9,7 @@ hard error, never a silent skip.
 
 Semantics and cycle counts follow "No More Secrets - NMOS 6510 Unintended
 Opcodes" (v0.91); indexed accesses make the NMOS throw-away read of their
-unfixed address. The cycle tables are jennings.opcodes', cross-checked against the NMS
+unfixed address. The cycle tables are cloudchaymber.opcodes', cross-checked against the NMS
 reference chart.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from jennings.opcodes import CYCLES, EXTRA, MEM_MODES, MODE_LEN, OPCODES
+from cloudchaymber.opcodes import CYCLES, EXTRA, MEM_MODES, MODE_LEN, OPCODES
 
 from cloudchaymber.isa import STATUS_BITS, derive_template
 
@@ -218,7 +218,7 @@ def _ror(e, val):
     )
 
 
-# ---- addressing modes (MODE_LEN / MEM_MODES canonical in jennings.opcodes) ----
+# ---- addressing modes (MODE_LEN / MEM_MODES canonical in cloudchaymber.opcodes) ----
 def _ea(e, mem, pc, mode, pmap=None, phis=None, hib=None):
     """Emit P-Code computing the effective address; return its varnode.
 

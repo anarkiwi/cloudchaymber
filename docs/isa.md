@@ -11,10 +11,13 @@ binds those constants to the instruction bytes (`Template`, from two lifts under
 operands that must agree but for the bound constants). `isa.OPCODES` names each opcode's
 mnemonic and mode, `isa.MODE_LEN` each mode's length, `isa.STATUS_BITS` each flag's bit of the
 status byte (`pack_status`, `unpack_status`), and `isa.bus_only(ops)` the ops that only drive
-the bus.
+the bus. The classification helpers (`length`, `mode`, `mnemonic`, `is_branch`, `is_read`,
+`is_store`, `is_rmw`, `is_memory`, `s8`), `MEM_MODES`, `ILLEGAL_OPCODES`, the mnemonic families
+(`READ_MNEMONICS`, `STORE_MNEMONICS`, `RMW_MNEMONICS`) and the data addresses of an instruction
+(`pointer_bytes`, `addresses`) are the ISA's tables and predicates over `OPCODES` and `MODE_LEN`.
 
 The templates' source is `tools/lifter.py`, a Python lifter following "No More Secrets" with
-cycle tables from `jennings.opcodes` (a development dependency).
+cycle tables from `cloudchaymber.opcodes`.
 - `tools/gen_pcode.py` writes `crates/cloudchaymber-pcode/src/templates_gen.rs` from its
   templates (`isa.derive_template` over its `lift`).
 - `tools/gen_sem.py` writes `crates/cloudchaymber-sem/src/names_gen.rs`.

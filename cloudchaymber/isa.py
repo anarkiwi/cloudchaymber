@@ -13,10 +13,50 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from . import _native
+from .opcodes import (
+    CYCLES,
+    EXTRA,
+    ILLEGAL_OPCODES,
+    MEM_MODES,
+    MODE_LEN,
+    OPCODES,
+    READ_MNEMONICS,
+    RMW_MNEMONICS,
+    STORE_MNEMONICS,
+    addresses,
+    is_branch,
+    is_memory,
+    is_read,
+    is_rmw,
+    is_store,
+    length,
+    mnemonic,
+    mode,
+    pointer_bytes,
+    s8,
+)
 
 __all__ = [
+    "CYCLES",
+    "EXTRA",
+    "ILLEGAL_OPCODES",
+    "MEM_MODES",
     "OPCODES",
     "MODE_LEN",
+    "READ_MNEMONICS",
+    "RMW_MNEMONICS",
+    "STORE_MNEMONICS",
+    "addresses",
+    "is_branch",
+    "is_memory",
+    "is_read",
+    "is_rmw",
+    "is_store",
+    "length",
+    "mnemonic",
+    "mode",
+    "pointer_bytes",
+    "s8",
     "STATUS_BITS",
     "pack_status",
     "unpack_status",
@@ -28,8 +68,6 @@ __all__ = [
     "template",
 ]
 
-#: ``{opcode: (mnemonic, mode)}``.
-OPCODES = dict(enumerate(map(tuple, _native.OPCODES)))
 #: The register file index and status-byte bit of each flag: C, Z, I, D, V, N.
 STATUS_BITS = ((8, 0), (9, 1), (10, 2), (11, 3), (13, 6), (14, 7))
 
@@ -162,16 +200,16 @@ def _bind(op, lifts):
 
 def _ctrl(rec, lifts):
     """``rec``'s control class, its targets checked against the operands of every lift."""
-    length, ctrl = rec["len"], rec["ctrl"]
+    size, ctrl = rec["len"], rec["ctrl"]
     for (b1, b2, _p1, _p2), r in zip(_SENTINELS, lifts):
         c = r["ctrl"]
         assert c[0] == ctrl[0]
         if c[0] == "br":
-            fall = (_TPC + length) & 0xFFFF
+            fall = (_TPC + size) & 0xFFFF
             assert c[1][0] == "r" and c[2] in (0, 1) and c[1:3] == ctrl[1:3]
             assert c[3:] == ((fall + (b1 - 256 if b1 & 0x80 else b1)) & 0xFFFF, fall)
         elif c[0] in ("jmp", "jsr", "jmpind"):
-            assert c[1] == b1 | b2 << 8 and length == 3
+            assert c[1] == b1 | b2 << 8 and size == 3
         else:
             assert len(c) == 1, c
     return ("br", ctrl[1][1], ctrl[2]) if ctrl[0] == "br" else (ctrl[0],)
@@ -227,7 +265,3 @@ def derive_template(op, lifter):
 def template(op):
     """``op``'s :class:`Template` (:func:`derive_template`) from :func:`lift`."""
     return derive_template(op, lift)
-
-
-#: ``{mode: instruction length}``.
-MODE_LEN = {mode: template(op).len for op, (_mn, mode) in sorted(OPCODES.items())}
