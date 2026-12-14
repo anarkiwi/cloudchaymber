@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "cloudchaymber"
-version = "0.4.0"
+version = "0.5.0"
 description = "6502/6510 instruction semantics and value flow: P-Code templates, a 6510 SLEIGH module, opcode roles and dependences, a dataflow framework, index ranges and exact value-set steps."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,7 +24,7 @@ dependencies = ["numpy"]
 
 [project.optional-dependencies]
 sleigh = ["pypcode"]
-dev = ["pypcode", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
+dev = ["jennings>=0.38.1", "pypcode", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/cloudchaymber"
@@ -77,8 +77,12 @@ disable = [
 
 # Code here must not duplicate code its dependencies already export (pysayme).
 [tool.pysayme]
-roots = ["cloudchaymber", "tests"]
+roots = ["cloudchaymber", "tests", "tools"]
 behaviour = true
+
+[tool.pysayme.allow]
+"tools/lifter.py:_sbc_decimal -> tools/lifter.py:_adc_decimal" = "decimal SBC and ADC emit different P-Code (borrows against carries); their op sequences are the generated templates"
+"tools/lifter.py:_asl -> tools/lifter.py:_rol" = "ROL reads the old carry before ASL's carry update; the op sequences are the generated templates"
 
 [tool.pysayme.ignore-dists]
 pytest = "test runner: tests call it, they do not reimplement it"

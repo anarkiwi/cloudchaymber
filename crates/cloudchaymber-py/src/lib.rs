@@ -117,7 +117,7 @@ fn record<'py>(py: Python<'py>, insn: &Insn, ops: &[Op]) -> PyResult<Bound<'py, 
 }
 
 /// ``lift(mem, pc)``: the P-Code record of the instruction at ``pc`` from the templates, as
-/// deity-informant's ``lifter.lift`` gives it. ``mem`` is anything indexable by address.
+/// ``tools/lifter.py``'s ``lift`` gives it. ``mem`` is anything indexable by address.
 #[pyfunction]
 fn lift<'py>(py: Python<'py>, mem: &Bound<'py, PyAny>, pc: u16) -> PyResult<Bound<'py, PyDict>> {
     let byte = |a: u16| mem.get_item(a)?.extract::<u8>();

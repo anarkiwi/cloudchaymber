@@ -1,16 +1,13 @@
-"""``lifter.template``: per-opcode P-Code with operand-bound constants, and the SH* family
+"""``isa.template``: per-opcode P-Code with operand-bound constants, and the SH* family
 against "No More Secrets" (NMOS 6510 Unintended Opcodes, 'unstable address high byte' group)."""
 
 import numpy as np
 import pytest
+
+from cloudchaymber.isa import Template, derive_template, lift, template, unpack_status
 from cloudchaymber.vm import PcodeVM
 
-from deity_informant import lift, lifter
-from deity_informant.lifter import Template, template
-
-import _common as H
-
-PC = H.PC
+PC = 0x0800
 BOUND = {
     ((1,), "id"): lambda b1, b2: b1,
     ((1, 2), "word"): lambda b1, b2: b1 | b2 << 8,
@@ -19,11 +16,13 @@ BOUND = {
 }
 
 
-@pytest.fixture
-def fresh_cache():
-    template.cache_clear()
-    yield
-    template.cache_clear()
+def image(prog, data):
+    """A zeroed address space with ``prog`` at :data:`PC` and the ``data`` cells."""
+    mem = bytearray(0x10000)
+    mem[PC : PC + len(prog)] = prog
+    for addr, byte in data.items():
+        mem[addr] = byte
+    return mem
 
 
 @pytest.mark.parametrize("op", range(256))
@@ -77,7 +76,7 @@ def test_fields(op, length, cyc, ctrl, pen):
 def test_iy_base_holds_the_loaded_pointer():
     t = template(0xB1)  # LDA (zp),Y
     assert t.pen[0] == "iy"
-    mem = H.image([0xB1, 0x50], PC, {0x50: 0x34, 0x51: 0x12})
+    mem = image([0xB1, 0x50], {0x50: 0x34, 0x51: 0x12})
     vm = PcodeVM(mem)
     vm.reg[2] = 0x07
     vm.step(PC, {}, lift)
@@ -93,18 +92,15 @@ def test_sh_provenance():
     assert t.ops[1][0] == "LOAD" and t.ops[1][2][0][0] == "c"
 
 
-def test_unbound_operand_constant_fails(monkeypatch, fresh_cache):
-    real = lifter.lift
-
+def test_unbound_operand_constant_fails():
     def no_prov(mem, pc):
-        rec = real(mem, pc)
+        rec = lift(mem, pc)
         rec["prov"]["ops"] = {}
         return rec
 
-    monkeypatch.setattr(lifter, "lift", no_prov)
     with pytest.raises(NotImplementedError, match="A9 op 0 input 0"):
-        template(0xA9)
-    assert not template(0xEA).prov
+        derive_template(0xA9, no_prov)
+    assert not derive_template(0xEA, no_prov).prov
 
 
 # (code, zp pointer {addr: byte}, A, X, Y, SP) -> (address written, value, SP after), each
@@ -146,11 +142,12 @@ SH_CASES = [
 @pytest.mark.parametrize("code,zp,a,x,y,sp,want", SH_CASES)
 def test_sh_family_matches_nms(code, zp, a, x, y, sp, want):
     addr, val, sp_after = want
-    mem = H.image(code, PC, zp)
+    mem = image(code, zp)
     expect = bytearray(mem)
     expect[addr] = val
     vm = PcodeVM(mem)
-    H.load_regs(vm, a, x, y, sp, 0xA5)
+    vm.reg[:4] = [a, x, y, sp]
+    unpack_status(0xA5, vm.reg)
     before = list(vm.reg)
     vm.step(PC, {}, lift)
     assert vm.mem == expect
