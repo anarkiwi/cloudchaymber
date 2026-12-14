@@ -74,7 +74,12 @@ branch flag's preimages: per flag `C`, `Z`, `N`, `V` the opcode sets and registe
 where the flag ends 0 and where it ends 1. A branch on the flag keeps the register's values on
 each edge exactly. Input combinations past `semantics.LIMIT` give every value. The index-range
 analysis (`ranges`) transfers every opcode by its image; `tests/test_flow_semantics.py` checks
-each table against a concrete run of the opcode's P-Code.
+each table against a concrete run of the opcode's P-Code. `semantics.member_images(op, out,
+sets, k)` gives in one evaluation the output's values per member of input `k`'s set held alone:
+a value related through a shared root takes one image per root byte, and `ranges` keeps each
+byte's image per opcode, output, input and the other inputs' sets, across roots and calls.
+`tools/bench_ranges.py` times `index_ranges` on recorded `(code, IN, ranges)` pickles from cold
+caches and checks each result is the recorded one.
 
 ## Lattices
 

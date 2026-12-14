@@ -473,12 +473,28 @@ def _linked(s, o, a, code):
     return None
 
 
-#: Per operation, output, linked input, input sets and output bytes, the output's image of each
-#: byte set the linked input takes (:func:`_related_out`).
+#: Per operation, output, linked input and the other inputs' sets, the output's values for each
+#: single byte the linked input holds (:func:`_member_images`).
 _IMAGES = {}
-#: Per operation, output, linked input, input sets, output bytes, root values and entries
-#: object, ``(entries, out, acc)`` of :func:`_related_out`; entries are never changed in place.
-_OUTS = {}
+
+
+def _member_images(op, n, k, sets, ones):
+    """Output ``n`` of ``op`` for each one-byte set of ``ones`` input ``k`` holds, the other
+    inputs ``sets``: ``{set: values}``, each byte evaluated once across calls."""
+    key = (op, n, k, sets[:k] + (0,) + sets[k + 1 :])
+    img = _IMAGES.get(key)
+    if img is None:
+        if len(_IMAGES) >= 1 << 14:
+            _IMAGES.clear()
+        img = _IMAGES[key] = {}
+    missing = 0
+    for x in ones:
+        if x not in img:
+            missing |= x
+    if missing:
+        got = S.member_images(op, n, sets[:k] + (missing,) + sets[k + 1 :], k)
+        img.update((1 << b, g) for b, g in got.items())
+    return img
 
 
 def _related_out(s, o, sets, n, v, code):
@@ -502,28 +518,20 @@ def _related_out(s, o, sets, n, v, code):
     live = s.links[0][rid]
     if len(linked) == 1:
         (k, entries), ins = linked[0], list(sets)
-        whole = (o.op, n, k, sets, v, live, id(entries))
-        hit = _OUTS.get(whole)
-        if hit is not None and hit[0] is entries:
-            return rid, *hit[1:]
-        if len(_OUTS) >= 1 << 14:
-            _OUTS.clear()
-        img = _IMAGES.get((o.op, n, k, sets, v))
-        if img is None:
-            if len(_IMAGES) >= 1 << 16:
-                _IMAGES.clear()
-            img = _IMAGES[(o.op, n, k, sets, v)] = {}
-        out, acc = {}, 0
-        for r, x in entries.items():
-            if x and live >> r & 1:
-                got = img.get(x)
-                if got is None:
-                    ins[k] = x
-                    got = img[x] = _image(o.op, tuple(ins))[0][n] & v
-                out[r] = got
-                acc |= got
-        _OUTS[whole] = (entries, out, acc)
-        return rid, out, acc
+        pairs = [(r, x) for r, x in entries.items() if x and live >> r & 1]
+        xs = {x for _, x in pairs}
+        ones = [x for x in xs if not x & (x - 1)]
+        img = _member_images(o.op, n, k, sets, ones) if ones else {}
+        got, acc = {}, 0
+        for x in xs:
+            if x & (x - 1):
+                ins[k] = x
+                g = _image(o.op, tuple(ins))[0][n] & v
+            else:
+                g = img[x] & v
+            got[x] = g
+            acc |= g
+        return rid, {r: got[x] for r, x in pairs}, acc
     groups = {}
     first, rest = linked[0][1], [e for _, e in linked[1:]]
     for r, x in first.items():

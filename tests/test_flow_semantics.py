@@ -257,3 +257,49 @@ def test_an_image_past_its_limit_or_of_no_values_is_every_or_no_value():
     v = semantics.values(adc)
     outs, rel = semantics.image(adc, tuple(0 if a == "M" else semantics.top(a) for a in v.inputs))
     assert all(x == 0 for x in outs.values()) and not rel
+
+
+def _random_set(rng, name):
+    if semantics.SIZE[name] == 2:
+        return int(rng.integers(1, 4))
+    return _byteset(rng.choice(256, size=int(rng.integers(1, 6)), replace=False).tolist())
+
+
+@pytest.mark.parametrize(
+    "mn, mode",
+    [
+        ("AND", "imm"),
+        ("ADC", "abs"),
+        ("SBX", "imm"),
+        ("ROL", "zp"),
+        ("CMP", "abs"),
+        ("TAX", "impl"),
+    ],
+)
+def test_member_images_are_the_image_of_each_member_alone(mn, mode):
+    """:func:`semantics.member_images` gives, per member of one input's set, every output's
+    values as :func:`semantics.image` does with that input holding the member alone."""
+    op = semantics.opcode(mn, mode)
+    v = semantics.values(op)
+    rng = np.random.default_rng(op)
+    for _ in range(4):
+        sets = tuple(_random_set(rng, a) for a in v.inputs)
+        for k, a in enumerate(v.inputs):
+            for out in v.outs:
+                got = semantics.member_images(op, out, sets, k)
+                for x in semantics.members(a, sets[k]):
+                    alone = sets[:k] + (1 << int(x),) + sets[k + 1 :]
+                    assert got[int(x)] == semantics.image(op, alone)[0][out], (out, a, x)
+
+
+def test_member_images_past_the_limit_or_of_no_other_values():
+    """Members of a set whose other inputs are past :data:`semantics.LIMIT` give every value;
+    of an empty other input, none."""
+    sbx = semantics.opcode("SBX", "imm")
+    v = semantics.values(sbx)
+    every = tuple(semantics.top(a) for a in v.inputs)
+    k = v.inputs.index("A")
+    got = semantics.member_images(sbx, "X", every[:k] + (0b11,) + every[k + 1 :], k)
+    assert got == {0: semantics.top("X"), 1: semantics.top("X")}
+    empty = tuple(0 if i != k else 0b11 for i in range(len(v.inputs)))
+    assert semantics.member_images(sbx, "X", empty, k) == {0: 0, 1: 0}

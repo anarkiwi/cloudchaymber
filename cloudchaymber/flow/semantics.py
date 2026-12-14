@@ -637,6 +637,32 @@ def _image(op, sets):  # pylint: disable=too-many-locals
     return outs, rel
 
 
+def member_images(op, out, sets, k):
+    """``{x: values}``: per member ``x`` of input ``k``'s set in ``sets``, output ``out`` of
+    opcode ``op`` as :func:`image` gives it from ``sets`` with input ``k`` holding ``x`` alone;
+    one evaluation over every member."""
+    op = _kin(op)
+    v = values(op)
+    mem = {a: members(a, s) for a, s in zip(v.inputs, sets)}
+    name, axes = v.inputs[k], v.outs[out]
+    xs = [int(x) for x in mem[name]]
+    rest = [m for a, m in mem.items() if a != name]
+    if any(m.size == 0 for m in rest):
+        return dict.fromkeys(xs, 0)
+    if axes is None or math.prod(len(m) for m in rest) > LIMIT:
+        return dict.fromkeys(xs, top(out))
+    g = _gather(op, out, axes, mem, v.inputs)
+    if name not in axes:
+        return dict.fromkeys(xs, _set(out, g))
+    rows = np.moveaxis(g, k, 0).reshape(len(xs), -1)
+    if SIZE[out] == 2:
+        return {x: int((r == 0).any()) | int((r != 0).any()) << 1 for x, r in zip(xs, rows)}
+    seen = np.zeros((len(xs), 256), dtype=bool)
+    seen[np.arange(len(xs))[:, None], rows] = True
+    packed = np.packbits(seen, axis=1, bitorder="little")
+    return {x: int.from_bytes(p.tobytes(), "little") for x, p in zip(xs, packed)}
+
+
 @lru_cache(maxsize=None)
 def opcode(mn, mode):
     """The first opcode of mnemonic ``mn`` in ``mode``, None for none."""
