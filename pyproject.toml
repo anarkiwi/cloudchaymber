@@ -4,13 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "cloudchaymber"
-version = "0.3.0"
-description = "6502/6510 instruction semantics and value flow: P-Code templates, opcode roles and dependences, a dataflow framework, index ranges and exact value-set steps."
+version = "0.4.0"
+description = "6502/6510 instruction semantics and value flow: P-Code templates, a 6510 SLEIGH module, opcode roles and dependences, a dataflow framework, index ranges and exact value-set steps."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Josh Bailey", email = "josh@overlyspecific.com" }]
-keywords = ["6502", "6510", "pcode", "dataflow", "abstract-interpretation", "value-set-analysis"]
+keywords = ["6502", "6510", "pcode", "sleigh", "ghidra", "dataflow", "abstract-interpretation", "value-set-analysis"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -23,7 +23,8 @@ classifiers = [
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
+sleigh = ["pypcode"]
+dev = ["pypcode", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/cloudchaymber"
@@ -88,4 +89,5 @@ black = "formatter, never imported"
 pylint = "linter, never imported"
 maturin = "native build tool, never imported"
 pysayme = "the gate itself"
-tqdm = "progress of tests/sleigh.py's triage run, never imported by the package"
+tqdm = "progress of tests/crosscheck.py's triage run, never imported by the package"
+pypcode = "the stock 6502 spec and SLEIGH compiler cloudchaymber.sleigh builds with, never imported for code"

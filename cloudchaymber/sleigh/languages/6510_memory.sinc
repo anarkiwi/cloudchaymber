@@ -1,0 +1,22 @@
+# The 6510's stack and zero-page pointers, @include'd by the patched stock spec right after its
+# registers. The stack is page 1: SH stays $01 as S wraps.
+macro push8(v) {
+    *:1 SP = v;
+    SP = SP - 1;
+    SH = 1;
+}
+
+macro pull8(v) {
+    SP = SP + 1;
+    SH = 1;
+    v = *:1 SP;
+}
+
+# A 16-bit pointer fetched from the zero page wraps its high-byte read from $FF
+# to $00 rather than crossing into page 1.
+macro illegalReadZpPointer(ptr, zp) {
+    local lo:2 = zext(zp);
+    local zp1:1 = zp + 1;
+    local hi:2 = zext(zp1);
+    ptr = zext(*:1 lo) | (zext(*:1 hi) << 8);
+}

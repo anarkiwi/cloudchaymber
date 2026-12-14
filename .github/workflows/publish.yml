@@ -33,7 +33,7 @@ jobs:
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install dist/*.whl
           cd "$RUNNER_TEMP"
-          /tmp/smoke/bin/python -c "from cloudchaymber import isa; isa.template(0xA9)"
+          /tmp/smoke/bin/python -c "from cloudchaymber import isa, sleigh; isa.template(0xA9); assert (sleigh.LANGDIR / '6510.slaspec').is_file()"
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}-${{ matrix.target }}

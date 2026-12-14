@@ -1,0 +1,6 @@
+# SLEIGH spec for the NMOS 6510 (6502 + undocumented opcodes): Ghidra's stock 6502 spec, patched
+# by cloudchaymber/sleigh/stock.py and copied beside this file at build time (it is Ghidra's,
+# Apache-2.0, and not shipped here), then the undocumented opcodes and an optional overlay.
+@include "6502.slaspec"
+@include "6510_illegal.sinc"
+@include "6510_overlay.sinc"

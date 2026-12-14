@@ -1,7 +1,7 @@
 """The 6510 SLEIGH module under icicle-emu against ``PcodeVM`` and ``_native.Cpu``, a step each.
 
-``CLOUDCHAYMBER_SLEIGH`` names the built module's directory and ``CLOUDCHAYMBER_ICICLE`` the
-``icicle-6510`` binary (``tests/icicle``). ``python tests/sleigh.py [OPCODE ...]`` prints each
+The module is ``cloudchaymber.sleigh``, built with pypcode; ``CLOUDCHAYMBER_ICICLE`` names the
+``icicle-6510`` binary (``tests/icicle``). ``python tests/crosscheck.py [OPCODE ...]`` prints each
 disagreement with a minimal state.
 """
 
@@ -10,18 +10,15 @@ from __future__ import annotations
 import argparse
 import os
 import random
-import re
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
-from cloudchaymber import _native
+from cloudchaymber import _native, sleigh
 from cloudchaymber.isa import OPCODES, lift, pack_status
 from cloudchaymber.vm import JAM, PcodeVM
 
@@ -35,8 +32,6 @@ EDGES = (0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF)
 PCS = (0x0200, 0xFF00)
 #: The register file's A, X, Y and SP indices.
 REGS = (0, 1, 2, 3)
-#: A dynamic branch destination whose expression icicle-emu's parser does not accept.
-_INDIRECT = re.compile(r"\b(goto|call|return)\s*\[\s*([^\]]*?[^\w\s\]][^\]]*?)\s*\]\s*;")
 
 
 class Case(NamedTuple):
@@ -66,26 +61,6 @@ class Outcome(NamedTuple):
     z: int
     c: int
     mem: dict
-
-
-def prepare(src, dst):
-    """Copy the module in ``src`` to ``dst``, assigning each dynamic branch destination that is
-    an expression to a local first; ``dst``'s ``.ldefs``."""
-    dst = Path(dst)
-    shutil.copytree(src, dst, dirs_exist_ok=True)
-    count = 0
-
-    def local(m):
-        nonlocal count
-        count += 1
-        name = "icicle_dst%d" % count
-        return "local %s:2 = %s; %s [%s];" % (name, m.group(2), m.group(1), name)
-
-    for path in sorted(dst.iterdir()):
-        if path.suffix in (".slaspec", ".sinc"):
-            path.write_text(_INDIRECT.sub(local, path.read_text()))
-    (ldefs,) = dst.glob("*.ldefs")
-    return ldefs
 
 
 def _byte(rng):
@@ -257,7 +232,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory() as work:
         icicle = Icicle(
             os.environ["CLOUDCHAYMBER_ICICLE"],
-            prepare(os.environ["CLOUDCHAYMBER_SLEIGH"], work),
+            sleigh.build(work),
         )
         for op in tqdm(args.opcodes or range(256), file=sys.stderr):
             base, found = mismatches(icicle, op, args.count)
