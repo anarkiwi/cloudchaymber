@@ -9,10 +9,13 @@ interrupt-driven cadence as a 6510 would.
 
 from __future__ import annotations
 
-from .isa import bus_only, pack_status, unpack_status
+from .isa import OPCODES, bus_only, lift, pack_status, template, unpack_status
 
 __all__ = [
     "PcodeVM",
+    "PcodeMPU",
+    "JAM",
+    "MODE_TOKEN",
     "run_sub",
     "run_irq",
     "run_irq_driven",
@@ -63,6 +66,31 @@ def _emit_line(mn, out, ins):
         mask0 = (1 << (8 * ins[0][2])) - 1
         return "%s = 1 if (%s + %s) > %d else 0" % (lhs, _rd_expr(ins[0]), _rd_expr(ins[1]), mask0)
     raise NotImplementedError(mn)
+
+
+#: The py65 mode token of each addressing mode.
+MODE_TOKEN = {
+    "imm": "imm",
+    "zp": "zpg",
+    "zpx": "zpx",
+    "zpy": "zpy",
+    "abs": "abs",
+    "absx": "abx",
+    "absy": "aby",
+    "indx": "inx",
+    "indy": "iny",
+    "acc": "acc",
+    "impl": "imp",
+    "rel": "rel",
+    "ind": "ind",
+}
+#: The opcodes that lock the CPU up.
+JAM = frozenset(op for op, (mn, _md) in OPCODES.items() if mn == "JAM")
+_EXTRA = {None: 0, "ax": 1, "ay": 1, "iy": 1, "branch": 2}
+
+# Register file indices: A X Y SP at 0..3, flags C Z I D B V N at 8..14.
+_A, _X, _Y, _SP = 0, 1, 2, 3
+_FC, _FZ, _FI, _FD, _FB, _FV, _FN = 8, 9, 10, 11, 12, 13, 14
 
 
 class PcodeVM:
@@ -318,3 +346,185 @@ def run_irq_driven(vm, handler, total, sources, cache, lifter, idle_pc=0):
             n += 1
             if n > _GUARD:
                 raise RuntimeError("runaway IRQ-driven at %04X" % pc)
+
+
+def _stub(op):
+    def inst(_self):
+        raise NotImplementedError("PcodeMPU.instruct is introspection-only")
+
+    inst.__name__ = "inst_0x%02x" % op
+    return inst
+
+
+class PcodeMPU:
+    """py65's ``MPU`` surface over a :class:`PcodeVM` (``VM``, which a subclass may replace) on
+    any memory object: every access goes through its ``__getitem__`` and ``__setitem__`` one
+    by one, the dummy bus accesses only while ``bus_dummies`` is set. A JAM opcode sets
+    ``jammed``, skips its byte and takes 2 cycles."""
+
+    VM = PcodeVM
+
+    RESET = 0xFFFC
+    NMI = 0xFFFA
+    IRQ = 0xFFFE
+
+    NEGATIVE = 128
+    OVERFLOW = 64
+    UNUSED = 32
+    BREAK = 16
+    DECIMAL = 8
+    INTERRUPT = 4
+    ZERO = 2
+    CARRY = 1
+
+    BYTE_WIDTH = 8
+    BYTE_FORMAT = "%02x"
+    ADDR_WIDTH = 16
+    ADDR_FORMAT = "%04x"
+
+    #: ``(mnemonic, py65 mode token)`` per opcode.
+    disassemble = [(mn, MODE_TOKEN[md]) for mn, md in (OPCODES[op] for op in range(256))]
+    #: py65's instruction table, for introspection: every opcode runs on the P-Code.
+    instruct = [_stub(op) for op in range(256)]
+    #: Base cycles per opcode.
+    cycletime = [template(op).cyc for op in range(256)]
+    #: Extra cycles per opcode: 1 for a page-crossing indexed read, 2 for a branch.
+    extracycles = [_EXTRA[(template(op).pen or (None,))[0]] for op in range(256)]
+
+    pc = 0
+    _memory = ()
+
+    def __init__(self, memory=None, pc=0x0000):
+        self.name = "6510"
+        self.byteMask = (1 << self.BYTE_WIDTH) - 1
+        self.addrMask = (1 << self.ADDR_WIDTH) - 1
+        self.addrHighMask = self.byteMask << self.BYTE_WIDTH
+        self.spBase = 1 << self.BYTE_WIDTH
+        self.excycles = 0
+        self.addcycles = False
+        self.processorCycles = 0
+        self.jammed = False
+        self.pc = 0
+        self._vm = self.VM(b"")
+        self._cache = {}
+        self.memory = 0x10000 * [0x00] if memory is None else memory
+        self.start_pc = pc
+        self.reset()
+
+    @property
+    def memory(self):
+        return self._memory
+
+    @memory.setter
+    def memory(self, mem):
+        self._memory = mem
+        self._vm.mem = mem
+
+    @property
+    def bus_dummies(self):
+        """Whether the VM makes an instruction's dummy bus accesses (the throw-away reads and a
+        read-modify-write's dummy write) besides its data accesses. Clear it when the memory is
+        a machine that places them on its own cycles."""
+        return self._vm.dummies
+
+    @bus_dummies.setter
+    def bus_dummies(self, v):
+        self._vm.dummies = bool(v)
+
+    def _reg(i):  # pylint: disable=no-self-argument
+        def get(self):
+            return self._vm.reg[i]
+
+        def put(self, v):
+            self._vm.reg[i] = v & self.byteMask
+
+        return property(get, put)
+
+    a = _reg(_A)
+    x = _reg(_X)
+    y = _reg(_Y)
+    sp = _reg(_SP)
+    del _reg
+
+    @property
+    def p(self):
+        return pack_status(self._vm.reg, self.UNUSED | self.BREAK)
+
+    @p.setter
+    def p(self, v):
+        unpack_status(v, self._vm.reg)
+
+    def reset(self):
+        self.pc = self.start_pc
+        if self.pc is None:
+            self.pc = self.WordAt(self.RESET)
+        r = self._vm.reg
+        r[_A] = r[_X] = r[_Y] = 0
+        r[_SP] = self.byteMask
+        for i in (_FC, _FZ, _FI, _FD, _FB, _FV, _FN):
+            r[i] = 0
+        self._vm.cycles = 0
+        self.processorCycles = 0
+        self.jammed = False
+
+    def _push(self, value):
+        self._memory[self.spBase + self._vm.reg[_SP]] = value & self.byteMask
+        self._vm.reg[_SP] = (self._vm.reg[_SP] - 1) & self.byteMask
+
+    def _push_word(self, value):
+        self._push(value >> self.BYTE_WIDTH)
+        self._push(value)
+
+    def irq(self):
+        if self._vm.reg[_FI]:
+            return
+        self._interrupt(self.IRQ)
+
+    def nmi(self):
+        self._interrupt(self.NMI)
+
+    def _interrupt(self, vector):  # pylint: disable=redefined-outer-name
+        self._push_word(self.pc)
+        self._push((self.p & ~self.BREAK) | self.UNUSED)
+        self._vm.reg[_FI] = 1
+        self.pc = self.WordAt(vector)
+        self.processorCycles += 7
+
+    def step(self):
+        pc = self.pc & self.addrMask
+        if self._memory[pc] in JAM:
+            self.jammed = True
+            self.pc = (pc + 1) & self.addrMask
+            self._vm.cycles += 2
+            self.processorCycles += 2
+            return self
+        before = self._vm.cycles
+        self.pc = self._vm.step(pc, self._cache, lift)
+        self.processorCycles += self._vm.cycles - before
+        return self
+
+    def ByteAt(self, addr):
+        return self._memory[addr & self.addrMask]
+
+    def WordAt(self, addr):
+        return self.ByteAt(addr) + (self.ByteAt((addr + 1) & self.addrMask) << self.BYTE_WIDTH)
+
+    def ProgramCounter(self):
+        return self.pc
+
+    def reprformat(self):
+        return "%s PC  AC XR YR SP NV-BDIZC\n%s: %04x %02x %02x %02x %02x %s"
+
+    def __repr__(self):
+        flags = bin(self.p)[2:].rjust(self.BYTE_WIDTH, "0")
+        indent = " " * (len(self.name) + 2)
+        return self.reprformat() % (
+            indent,
+            self.name,
+            self.pc,
+            self.a,
+            self.x,
+            self.y,
+            self.sp,
+            flags,
+        )

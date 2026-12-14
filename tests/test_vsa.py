@@ -4,13 +4,11 @@ interpreter's (``_native.Cpu``), and on sets of values it holds every concrete o
 import random
 
 import pytest
-from runs import Exact
+from runs import REGS, Exact, random_state
 
 from cloudchaymber import _native, isa, vsa
 
 PC = 0x1234
-#: The register file indices a state sets: A X Y SP, flags C Z I D V N.
-REGS = (0, 1, 2, 3, 8, 9, 10, 11, 13, 14)
 OPS = [op for op in range(256) if isa.template(op).ctrl[0] != "jam"]
 
 
@@ -35,24 +33,13 @@ class Union:
                 m[a] = vsa.bits(values)[0]
 
 
-def _state(rng, op):
-    """A random register file and memory with ``op`` at :data:`PC`."""
-    reg = [0] * 16
-    for i in REGS:
-        reg[i] = rng.randrange(256) if i < 4 else rng.randrange(2)
-    reg[12] = 1
-    mem = bytearray(rng.randbytes(0x10000))
-    mem[PC] = op
-    return reg, mem
-
-
 @pytest.mark.parametrize("op", OPS, ids=lambda op: f"{op:02X}")
 def test_a_step_of_singletons_is_the_interpreter_s(op):
     """From one value per register and byte, a step's successor, registers and memory are the
     reference interpreter's."""
     rng = random.Random(op)
     for _ in range(4):
-        reg, mem = _state(rng, op)
+        reg, mem = random_state(rng, op, PC)
         cpu = _native.Cpu(list(reg), PC)
         want_mem = bytearray(mem)
         cpu.step(want_mem)
@@ -74,7 +61,7 @@ def test_a_step_of_sets_holds_every_state_s_outcome(op):
     """From the union of a few states' registers, a step's successors hold each state's next
     PC and registers."""
     rng = random.Random(op + 256)
-    states = [_state(rng, op) for _ in range(3)]
+    states = [random_state(rng, op, PC) for _ in range(3)]
     base = states[0][1]
     for _, mem in states[1:]:
         mem[:] = base

@@ -52,4 +52,15 @@ data accesses. A subclass observes or redirects the bus through `_rd`, `_wr`, `_
 `_pull`. `run_sub` runs a subroutine to its balancing `RTS`, `run_irq` a handler to its `RTI`,
 and `run_irq_driven` interrupt sources with their periods, nesting where a handler clears I;
 a handler is an address or a resolver such as `vector(0xFFFE)`, read at each entry.
-`tests/test_vm.py` checks every opcode's step against `_native.Cpu`.
+
+`PcodeMPU(memory=None, pc=0)` is py65's `MPU` over a `PcodeVM` (its class attribute `VM`, which
+a subclass replaces to observe the bus) on any memory object, each access going through the
+object's `__getitem__`/`__setitem__`: the registers `a`, `x`, `y`, `sp`, `p` and `pc`,
+`processorCycles`, `step()`, `reset()`, `irq()`, `nmi()`, `ByteAt`/`WordAt`, py65's flag and
+vector constants and its `disassemble`, `instruct`, `cycletime` and `extracycles` tables.
+`bus_dummies` switches the dummy accesses, for a machine that places them on its own cycles. A
+JAM opcode (`JAM`) sets `jammed`, skips its byte and takes 2 cycles.
+
+`tests/test_vm.py` checks every opcode's step, of the VM and of the MPU on a memory object,
+against `_native.Cpu`: the next PC, registers, memory, cycles and, with the dummies, the order
+of the data and stack accesses (`Cpu.step_accesses`).

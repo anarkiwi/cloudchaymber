@@ -143,6 +143,26 @@ fn with_mem<R>(
     Ok(f(img))
 }
 
+/// A flat memory logging its data accesses (not its instruction fetches).
+struct Logged<'a> {
+    mem: &'a mut [u8; 0x10000],
+    log: Vec<(u16, bool)>,
+}
+
+impl cloudchaymber_pcode::Bus for Logged<'_> {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.log.push((addr, false));
+        self.mem[addr as usize]
+    }
+    fn write(&mut self, addr: u16, val: u8) {
+        self.log.push((addr, true));
+        self.mem[addr as usize] = val;
+    }
+    fn fetch(&mut self, addr: u16) -> u8 {
+        self.mem[addr as usize]
+    }
+}
+
 /// The reference interpreter's state: ``reg`` (the ``lift()`` register file), ``pc`` and
 /// ``cycles``; ``step``/``run`` execute over a ``bytearray`` of the whole address space.
 #[pyclass(module = "cloudchaymber._native")]
@@ -198,6 +218,22 @@ impl Cpu {
         with_mem(mem, |m| cpu.step(m))?
             .map_err(|j| PyRuntimeError::new_err(format!("JAM at {:04X}", j.pc)))?;
         Ok(self.0.pc)
+    }
+
+    /// Execute one instruction as :meth:`step`: ``(pc, accesses)``, ``accesses`` its data reads and
+    /// writes ``(address, is_write)`` in bus order, the throw-away reads and dummy writes
+    /// included and the instruction fetches not.
+    fn step_accesses(&mut self, mem: &Bound<'_, PyByteArray>) -> PyResult<(u16, Vec<(u16, bool)>)> {
+        let cpu = &mut self.0;
+        let log = with_mem(mem, |m| {
+            let mut bus = Logged {
+                mem: m,
+                log: vec![],
+            };
+            cpu.step(&mut bus).map(|()| bus.log)
+        })?
+        .map_err(|j| PyRuntimeError::new_err(format!("JAM at {:04X}", j.pc)))?;
+        Ok((self.0.pc, log))
     }
 
     /// Execute up to ``max_steps`` instructions: ``(executed, jammed)``; a JAM ends the run
