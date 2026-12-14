@@ -6,3 +6,5 @@ dist
 wheels
 **/__pycache__
 *.so
+.venv
+**/target
