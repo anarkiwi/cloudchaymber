@@ -13,11 +13,15 @@ mnemonic and mode, `isa.MODE_LEN` each mode's length, `isa.STATUS_BITS` each fla
 status byte (`pack_status`, `unpack_status`), and `isa.bus_only(ops)` the ops that only drive
 the bus.
 
-The templates are generated from deity-informant's lifter (`lifter.template`), which stays
-their source: its `tools/gen_pcode.py` writes `crates/cloudchaymber-pcode/src/templates_gen.rs`
-and `tools/gen_sem.py` writes `crates/cloudchaymber-sem/src/names_gen.rs`, and its CI checks
-both of the cloudchaymber version it pins with `--check`, and `isa.template` against
-`lifter.template` for every opcode.
+The templates' source is `tools/lifter.py`, a Python lifter following "No More Secrets" with
+cycle tables from `jennings.opcodes` (a development dependency).
+- `tools/gen_pcode.py` writes `crates/cloudchaymber-pcode/src/templates_gen.rs` from its
+  templates (`isa.derive_template` over its `lift`).
+- `tools/gen_sem.py` writes `crates/cloudchaymber-sem/src/names_gen.rs`.
+
+After a semantic change, edit the lifter, run both tools with `--out`, and rebuild. CI runs both
+with `--check`. `tests/test_gen_pcode.py` checks the files are current and that `isa.template`
+equals the lifter's for every opcode.
 
 ## Crates
 

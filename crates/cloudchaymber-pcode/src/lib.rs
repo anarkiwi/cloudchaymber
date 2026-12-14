@@ -1,4 +1,4 @@
-//! Compact 6502/6510 P-Code IR templated from deity-informant's `lifter.lift` (`cloudchaymber.isa`), and a
+//! Compact 6502/6510 P-Code IR templated from `tools/lifter.py` (`tools/gen_pcode.py`), and a
 //! reference interpreter over it.
 //!
 //! [`Template::of`] gives an opcode's operand-independent ops, length, cycles, penalty

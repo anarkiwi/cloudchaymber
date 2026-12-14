@@ -1,5 +1,5 @@
 """Every 6502/6510 opcode's P-Code, from the templates of cloudchaymber-pcode (generated from
-deity-informant's lifter).
+``tools/lifter.py`` by ``tools/gen_pcode.py``).
 
 :func:`lift` gives one instruction's P-Code record; :func:`template` an opcode's ops with every
 operand-derived constant bound to its instruction bytes. Varnodes are ``[space, offset, size]``:
@@ -24,6 +24,7 @@ __all__ = [
     "sentinel_lift",
     "bus_only",
     "Template",
+    "derive_template",
     "template",
 ]
 
@@ -114,14 +115,14 @@ class Template(NamedTuple):
     pen: tuple | None
 
 
-def sentinel_lift(op, k=0):
-    """:func:`lift` of ``op`` at a fixed PC under sentinel operand set ``k``: operand bytes
-    ``b1, b2`` and the zero-page pointer ``b1`` names holding ``p1, p2``."""
+def sentinel_lift(op, k=0, lifter=lift):
+    """``lifter`` (:func:`lift`) of ``op`` at a fixed PC under sentinel operand set ``k``:
+    operand bytes ``b1, b2`` and the zero-page pointer ``b1`` names holding ``p1, p2``."""
     b1, b2, p1, p2 = _SENTINELS[k]
     mem = bytearray(0x10000)
     mem[_TPC], mem[_TPC + 1], mem[_TPC + 2] = op, b1, b2
     mem[b1], mem[(b1 + 1) & 0xFF] = p1, p2
-    return lift(mem, _TPC)
+    return lifter(mem, _TPC)
 
 
 def _kind(v):
@@ -205,13 +206,11 @@ def _pen(rec, lifts):
     return ("iy", _iy_base(rec["ops"])) if kind == "iy" else (kind,)
 
 
-@lru_cache(maxsize=256)
-def template(op):
-    """``op``'s :class:`Template`, from :func:`lift` under two sentinel operand sets in which
-    the operand bytes and the zero-page pointer they name all differ; the lifts must agree
-    except for constants ``prov`` reproduces, else ``NotImplementedError`` (an unbound
-    constant)."""
-    lifts = [sentinel_lift(op, k) for k in range(len(_SENTINELS))]
+def derive_template(op, lifter):
+    """``op``'s :class:`Template`, from ``lifter`` under two sentinel operand sets in which the
+    operand bytes and the zero-page pointer they name all differ; the lifts must agree except
+    for constants ``prov`` reproduces, else ``NotImplementedError`` (an unbound constant)."""
+    lifts = [sentinel_lift(op, k, lifter) for k in range(len(_SENTINELS))]
     rec = lifts[0]
     for other in lifts[1:]:
         for k in ("len", "cyc", "stk"):
@@ -222,6 +221,12 @@ def template(op):
     return Template(
         rec["ops"], _bind(op, lifts), rec["len"], rec["cyc"], _ctrl(rec, lifts), _pen(rec, lifts)
     )
+
+
+@lru_cache(maxsize=256)
+def template(op):
+    """``op``'s :class:`Template` (:func:`derive_template`) from :func:`lift`."""
+    return derive_template(op, lift)
 
 
 #: ``{mode: instruction length}``.

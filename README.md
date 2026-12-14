@@ -23,6 +23,9 @@ pip install cloudchaymber
 Wheels carry the native extension (`cloudchaymber._native`, abi3). From source:
 `maturin develop` (needs a Rust toolchain).
 
+The templates are generated from `tools/lifter.py` (`tools/gen_pcode.py`, `tools/gen_sem.py`;
+[docs/isa.md](docs/isa.md)).
+
 ## Use
 
 ```python
