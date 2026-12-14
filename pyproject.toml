@@ -24,7 +24,7 @@ dependencies = ["numpy"]
 
 [project.optional-dependencies]
 sleigh = ["pypcode"]
-dev = ["jennings>=0.38.1", "pypcode", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
+dev = ["pypcode", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/cloudchaymber"

@@ -13,10 +13,36 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from . import _native
+from .opcodes import (
+    CYCLES,
+    EXTRA,
+    ILLEGAL_OPCODES,
+    MEM_MODES,
+    MODE_LEN,
+    OPCODES,
+    READ_MNEMONICS,
+    RMW_MNEMONICS,
+    STORE_MNEMONICS,
+    addresses,
+    is_branch,
+    is_memory,
+    is_read,
+    is_rmw,
+    is_store,
+    length,
+    mnemonic,
+    mode,
+    pointer_bytes,
+    s8,
+)
 
 __all__ = [
+    "CYCLES",
+    "EXTRA",
     "ILLEGAL_OPCODES",
     "MEM_MODES",
+    "OPCODES",
+    "MODE_LEN",
     "READ_MNEMONICS",
     "RMW_MNEMONICS",
     "STORE_MNEMONICS",
@@ -31,8 +57,6 @@ __all__ = [
     "mode",
     "pointer_bytes",
     "s8",
-    "OPCODES",
-    "MODE_LEN",
     "STATUS_BITS",
     "pack_status",
     "unpack_status",
@@ -44,8 +68,6 @@ __all__ = [
     "template",
 ]
 
-#: ``{opcode: (mnemonic, mode)}``.
-OPCODES = dict(enumerate(map(tuple, _native.OPCODES)))
 #: The register file index and status-byte bit of each flag: C, Z, I, D, V, N.
 STATUS_BITS = ((8, 0), (9, 1), (10, 2), (11, 3), (13, 6), (14, 7))
 
@@ -243,158 +265,3 @@ def derive_template(op, lifter):
 def template(op):
     """``op``'s :class:`Template` (:func:`derive_template`) from :func:`lift`."""
     return derive_template(op, lift)
-
-
-#: ``{mode: instruction length}``.
-MODE_LEN = {mode: template(op).len for op, (_mn, mode) in sorted(OPCODES.items())}
-
-
-#: The addressing modes that name a data byte.
-MEM_MODES = {"zp", "zpx", "zpy", "abs", "absx", "absy", "indx", "indy"}
-
-_ILLEGAL_COMBO = {
-    "SLO",
-    "RLA",
-    "SRE",
-    "RRA",
-    "DCP",
-    "ISC",
-    "SAX",
-    "LAX",
-    "LXA",
-    "ANC",
-    "ALR",
-    "ARR",
-    "SBX",
-    "ANE",
-    "LAS",
-    "SHA",
-    "SHX",
-    "SHY",
-    "TAS",
-}
-
-
-def _is_illegal(op):
-    mn, _ = OPCODES[op]
-    if mn in _ILLEGAL_COMBO or mn == "JAM":
-        return True
-    if mn == "SBC" and op == 0xEB:
-        return True
-    if mn == "NOP" and op != 0xEA:
-        return True
-    return False
-
-
-ILLEGAL_OPCODES = frozenset(o for o in OPCODES if _is_illegal(o))
-
-
-# Mnemonic families, by how they use the data bus (legal + NMOS illegal).
-READ_MNEMONICS = frozenset("ADC AND BIT CMP CPX CPY EOR LAX LAS LDA LDX LDY ORA SBC".split())
-STORE_MNEMONICS = frozenset("STA STX STY SAX SHA SHX SHY TAS".split())
-RMW_MNEMONICS = frozenset("ASL LSR ROL ROR INC DEC SLO RLA SRE RRA DCP ISC".split())
-
-
-def mnemonic(opcode):
-    """Mnemonic for ``opcode`` (``KeyError`` outside ``0x00..0xFF``)."""
-    return OPCODES[opcode][0]
-
-
-def mode(opcode):
-    """Addressing-mode name for ``opcode`` (``KeyError`` outside ``0x00..0xFF``)."""
-    return OPCODES[opcode][1]
-
-
-def length(opcode):
-    """Byte length (1/2/3) of ``opcode``; undefined opcodes keep their column length."""
-    return MODE_LEN[OPCODES[opcode][1]]
-
-
-def is_branch(opcode):
-    """True for the conditional (rel) branches."""
-    return mode(opcode) == "rel"
-
-
-def is_read(opcode):
-    """True if the instruction reads a data byte from memory without writing it back."""
-    return mnemonic(opcode) in READ_MNEMONICS and mode(opcode) in MEM_MODES
-
-
-def is_store(opcode):
-    """True if the instruction writes a register into a data memory byte."""
-    return mnemonic(opcode) in STORE_MNEMONICS and mode(opcode) in MEM_MODES
-
-
-def is_rmw(opcode):
-    """True if the instruction performs a memory-byte read-modify-write."""
-    return mnemonic(opcode) in RMW_MNEMONICS and mode(opcode) in MEM_MODES
-
-
-def is_memory(opcode):
-    """True if the instruction accesses the data bus (read, write, or both)."""
-    return is_read(opcode) or is_store(opcode) or is_rmw(opcode)
-
-
-def s8(value):
-    """Reinterpret a byte as a signed 8-bit integer (``-128..127``)."""
-    value &= 0xFF
-    return value - 0x100 if value & 0x80 else value
-
-
-#: Page-1 bytes pushed (> 0) or pulled (< 0) by the stack instructions.
-_STACK = {"PHA": 1, "PHP": 1, "JSR": 2, "BRK": 3, "PLA": -1, "PLP": -1, "RTS": -2, "RTI": -3}
-_SH = frozenset(("SHA", "SHX", "SHY", "TAS"))
-_INDEX = {"zpx": 1, "zpy": 2, "absx": 1, "absy": 2, "indy": 2}
-
-
-def pointer_bytes(mem, pc, x=0):
-    """``(lo, hi)`` addresses of the pointer the instruction at ``pc`` reads, else None:
-    ``(zp,X)`` (``x`` its X) and ``(zp),Y`` a page-zero pair wrapping at ``$FF``, ``JMP
-    (ind)`` a pair that stays in the pointer's page (``JMP ($xxFF)`` reads ``$xx00``)."""
-    md = OPCODES[int(mem[pc])][1]
-    b1 = int(mem[(pc + 1) & 0xFFFF])
-    if md in ("indx", "indy"):
-        p = (b1 + (x if md == "indx" else 0)) & 0xFF
-        return p, (p + 1) & 0xFF
-    if md == "ind":
-        w = b1 | int(mem[(pc + 2) & 0xFFFF]) << 8
-        return w, (w & 0xFF00) | ((w + 1) & 0xFF)
-    return None
-
-
-def addresses(mem, pc, x, y, sp, a=None):
-    """The addresses the instruction at ``pc`` reads or writes with registers ``x``, ``y``
-    and ``sp``, besides its own bytes: ``{"data": [effective address], "ptr": [pointer
-    bytes], "stack": [page-1 bytes]}``. ``data`` is empty for modes without one and for
-    ``JMP``/``JSR``; page-zero indexing wraps at ``$FF``, absolute at ``$FFFF``. ``ptr`` is
-    :func:`pointer_bytes`, or ``BRK``'s vector ``$FFFE``/``$FFFF``. ``stack`` lists pushes
-    from ``sp`` down (``JSR`` 2 bytes, ``BRK`` 3) and pulls from ``sp + 1`` up (``RTS`` 2,
-    ``RTI`` 3), wrapping in page 1. On a page cross ``SHA``/``SHX``/``SHY``/``TAS`` store to
-    the address whose high byte is the stored ``reg & (H + 1)`` (``H`` the base's high byte);
-    ``SHA``/``TAS`` then need ``a``."""
-    mn, md = OPCODES[int(mem[pc])]
-    ptr = pointer_bytes(mem, pc, x)
-    data = []
-    if md in MEM_MODES and mn not in ("JMP", "JSR"):
-        index = (0, x, y)[_INDEX.get(md, 0)]
-        b1 = int(mem[(pc + 1) & 0xFFFF])
-        if ptr is not None:
-            base = int(mem[ptr[0]]) | int(mem[ptr[1]]) << 8
-        elif md[:3] == "abs":
-            base = b1 | int(mem[(pc + 2) & 0xFFFF]) << 8
-        else:
-            base = b1
-        ea = (base + index) & (0xFF if md[:2] == "zp" else 0xFFFF)
-        if mn in _SH and (ea ^ base) & 0xFF00:
-            if mn in ("SHA", "TAS") and a is None:
-                raise ValueError("%s crossing a page needs A" % mn)
-            reg = {"SHX": x, "SHY": y}.get(mn, (a or 0) & x)
-            ea = (reg & ((base >> 8) + 1) & 0xFF) << 8 | ea & 0xFF
-        data = [ea]
-    n = _STACK.get(mn, 0)
-    stack = [0x100 | ((sp - k if n > 0 else sp + 1 + k) & 0xFF) for k in range(abs(n))]
-    return {
-        "data": data,
-        "ptr": [0xFFFE, 0xFFFF] if mn == "BRK" else list(ptr or ()),
-        "stack": stack,
-    }

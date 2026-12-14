@@ -9,8 +9,9 @@ from __future__ import annotations
 import sys
 
 import gencheck
-from jennings.opcodes import OPCODES as OPS
 from lifter import template
+
+from cloudchaymber.opcodes import OPCODES as OPS
 
 SLOTS = {
     ((1,), "id"): "B1",
