@@ -5,8 +5,16 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase-if-necessary
+  - package-ecosystem: pip
+    directory: "/docker"
+    schedule:
+      interval: weekly
   - package-ecosystem: cargo
     directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: "/tests/icicle"
     schedule:
       interval: weekly
   - package-ecosystem: docker

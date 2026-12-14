@@ -44,3 +44,4 @@ docker run --rm cloudchaymber
 
 - [docs/isa.md](docs/isa.md): P-Code templates, crates, value sets, the interpreter
 - [docs/flow.md](docs/flow.md): the dataflow framework, index ranges and the program protocol
+- [docs/sleigh.md](docs/sleigh.md): the templates cross-checked against the 6510 SLEIGH module under icicle-emu

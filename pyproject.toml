@@ -23,7 +23,7 @@ classifiers = [
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0"]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "black", "pylint", "maturin", "pysayme>=0.2.0", "tqdm"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/cloudchaymber"
@@ -88,3 +88,4 @@ black = "formatter, never imported"
 pylint = "linter, never imported"
 maturin = "native build tool, never imported"
 pysayme = "the gate itself"
+tqdm = "progress of tests/sleigh.py's triage run, never imported by the package"
