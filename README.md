@@ -8,8 +8,8 @@
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
   in certified runs.
 - `cloudchaymber.vsa`: exact value-set steps over the P-Code.
-- `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`) and its subroutine and
-  interrupt drivers.
+- `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`), its subroutine and interrupt
+  drivers, and py65's `MPU` over it on any memory object (`PcodeMPU`).
 - `cloudchaymber.masks`, `cloudchaymber.strided`: address masks and strided intervals.
 
 ## Install

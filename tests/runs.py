@@ -15,6 +15,21 @@ from cloudchaymber.flow.semantics import of
 RETURN = 0xFFF0
 
 
+#: The register file indices a state sets: A X Y SP, flags C Z I D V N.
+REGS = (0, 1, 2, 3, 8, 9, 10, 11, 13, 14)
+
+
+def random_state(rng, op, pc):
+    """A random register file (B set) and memory with ``op`` at ``pc``."""
+    reg = [0] * 16
+    for i in REGS:
+        reg[i] = rng.randrange(256) if i < 4 else rng.randrange(2)
+    reg[12] = 1
+    mem = bytearray(rng.randbytes(0x10000))
+    mem[pc] = op
+    return reg, mem
+
+
 def _one(mask):
     """The one value of a singleton set ``mask``."""
     got = vsa.bits(mask)

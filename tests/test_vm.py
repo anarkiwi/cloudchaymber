@@ -4,10 +4,13 @@
 import random
 
 import pytest
+from runs import REGS, random_state
 
 from cloudchaymber import _native
 from cloudchaymber.isa import OPCODES, lift, template
 from cloudchaymber.vm import (
+    JAM,
+    PcodeMPU,
     PcodeVM,
     pack_status,
     run_irq,
@@ -18,8 +21,6 @@ from cloudchaymber.vm import (
 )
 
 PC = 0x1234
-#: The register file indices a state sets: A X Y SP, flags C Z I D V N.
-REGS = (0, 1, 2, 3, 8, 9, 10, 11, 13, 14)
 
 
 def image(prog, org=0x1000):
@@ -47,11 +48,7 @@ def test_a_step_is_the_reference_interpreter_s(op, dummies):
     cycles are the reference interpreter's, with or without the dummy bus accesses."""
     rng = random.Random(op)
     for _ in range(4):
-        reg = [0] * 16
-        for i in REGS:
-            reg[i] = rng.randrange(256) if i < 4 else rng.randrange(2)
-        mem = bytearray(rng.randbytes(0x10000))
-        mem[PC] = op
+        reg, mem = random_state(rng, op, PC)
         cpu = _native.Cpu(list(reg), PC)
         want = bytearray(mem)
         cpu.step(want)
@@ -305,3 +302,147 @@ def test_dummy_accesses_are_the_vms_to_make(name, dummies):
     vm.reg[1], vm.reg[2] = x, y
     vm.step(0x1000, {}, lift)
     assert vm.log == (with_dummies if dummies else without)
+
+
+class _LoggedVM(PcodeVM):
+    """A VM logging its data accesses ``(address, is_write)``, as a coverage VM observes them."""
+
+    __slots__ = ("log",)
+
+    def __init__(self, mem):
+        super().__init__(mem)
+        self.log = []
+
+    def _rd(self, addr, sz):
+        self.log += [((addr + i) & 0xFFFF, False) for i in range(sz)]
+        return PcodeVM._rd(self, addr, sz)
+
+    def _wr(self, addr, val, sz):
+        self.log += [((addr + i) & 0xFFFF, True) for i in range(sz)]
+        PcodeVM._wr(self, addr, val, sz)
+
+    def _push(self, val):
+        self.log.append((0x100 + self.reg[3], True))
+        PcodeVM._push(self, val)
+
+    def _pull(self):
+        self.log.append((0x100 + (self.reg[3] + 1 & 0xFF), False))
+        return PcodeVM._pull(self)
+
+
+class _LoggedMPU(PcodeMPU):
+    VM = _LoggedVM
+
+
+class _Memory:
+    """A memory object that is neither a list nor a bytearray, holding its bytes in a dict."""
+
+    def __init__(self, data):
+        self.cells = dict(enumerate(data))
+
+    def __getitem__(self, addr):
+        return self.cells[addr]
+
+    def __setitem__(self, addr, value):
+        self.cells[addr] = value
+
+
+def _loaded(cls, mem, reg, dummies=True):
+    mpu = cls(_Memory(mem), pc=PC)
+    mpu.bus_dummies = dummies
+    mpu.a, mpu.x, mpu.y, mpu.sp = reg[:4]
+    mpu.p = pack_status(reg)
+    return mpu
+
+
+@pytest.mark.parametrize(
+    "op", [op for op in range(256) if template(op).ctrl[0] != "jam"], ids="{:02X}".format
+)
+def test_an_mpu_step_is_the_reference_interpreter_s(op):
+    """On a memory object, one ``step`` leaves the reference interpreter's PC, registers,
+    memory and cycles, making its data and stack accesses in its bus order, the dummy ones
+    included (``BRK`` reads its vector off the memory, not through the VM's ``_rd``); without
+    the dummies its accesses are the data accesses among them."""
+    rng = random.Random(op + 512)
+    for _ in range(4):
+        reg, mem = random_state(rng, op, PC)
+        cpu = _native.Cpu(list(reg), PC)
+        want = bytearray(mem)
+        pc, accesses = cpu.step_accesses(want)
+        if op == 0x00:
+            assert accesses[-2:] == [(0xFFFE, False), (0xFFFF, False)]
+            accesses = accesses[:-2]
+        mpu = _loaded(_LoggedMPU, mem, reg)
+        assert mpu.step() is mpu and mpu.pc == pc and not mpu.jammed
+        assert [mpu.a, mpu.x, mpu.y, mpu.sp] == cpu.reg[:4]
+        assert mpu.p == cpu.status() | mpu.BREAK
+        assert mpu.processorCycles == cpu.cycles
+        assert bytes(mpu.memory[a] for a in range(0x10000)) == want
+        assert mpu._vm.log == accesses
+        bare = _loaded(_LoggedMPU, mem, reg, dummies=False)
+        bare.step()
+        it = iter(accesses)
+        assert all(a in it for a in bare._vm.log) and bare.pc == pc
+
+
+def test_an_mpu_skips_a_jam_and_takes_two_cycles():
+    mpu = PcodeMPU(image(bytes([0x02, 0xA9, 0x07])), pc=0x1000)
+    mpu.step()
+    assert mpu.jammed and mpu.pc == 0x1001 and mpu.processorCycles == 2
+    mpu.step()
+    assert mpu.a == 7 and mpu.processorCycles == 4 and mpu.ProgramCounter() == 0x1003
+    mpu.reset()
+    assert not mpu.jammed and mpu.pc == 0x1000 and mpu.processorCycles == 0
+
+
+def test_an_mpu_takes_interrupts_through_its_vectors():
+    """An IRQ, unless I is set, and an NMI push the PC and the status with B clear, set I, take
+    their vector and 7 cycles; RTI returns."""
+    mem = image(bytes([0x40]), org=0x2000)
+    mem[0xFFFE:0x10000] = bytes([0x00, 0x20])
+    mem[0xFFFA:0xFFFC] = bytes([0x00, 0x20])
+    mpu = PcodeMPU(mem, pc=0x1234)
+    mpu.p = mpu.CARRY
+    mpu.irq()
+    assert (mpu.pc, mpu.sp, mpu.processorCycles) == (0x2000, 0xFC, 7)
+    assert mem[0x1FF] == 0x12 and mem[0x1FE] == 0x34 and mem[0x1FD] == 0x21
+    assert mpu.p & mpu.INTERRUPT
+    mpu.irq()
+    assert mpu.sp == 0xFC
+    mpu.nmi()
+    assert mpu.sp == 0xF9 and mpu.processorCycles == 14 and mem[0x1FA] == 0x25
+    mpu.step()
+    assert mpu.pc == 0x2000 and mpu.p & mpu.INTERRUPT
+    mpu.step()
+    assert mpu.pc == 0x1234 and mpu.p == mpu.CARRY | mpu.UNUSED | mpu.BREAK
+
+
+def test_an_mpu_is_py65_s():
+    """The py65 surface: its tables, masks, a reset from the reset vector, peeks and repr."""
+    assert PcodeMPU.disassemble[0xA9] == ("LDA", "imm") and PcodeMPU.disassemble[0xB3] == (
+        "LAX",
+        "iny",
+    )
+    assert PcodeMPU.disassemble[0x02] == ("JAM", "imp") and 0x02 in JAM and len(JAM) == 12
+    assert [PcodeMPU.cycletime[op] for op in (0x00, 0xA9, 0xB3, 0x20)] == [7, 2, 5, 6]
+    assert [PcodeMPU.extracycles[op] for op in (0xA9, 0xBD, 0xB1, 0xD0, 0x9D)] == [0, 1, 1, 2, 0]
+    assert PcodeMPU.instruct[0x10].__name__ == "inst_0x10"
+    with pytest.raises(NotImplementedError):
+        PcodeMPU.instruct[0x10](None)
+    mpu = PcodeMPU()
+    assert len(mpu.memory) == 0x10000 and mpu.memory[0x1234] == 0
+    assert (mpu.byteMask, mpu.addrMask, mpu.addrHighMask, mpu.spBase) == (
+        0xFF,
+        0xFFFF,
+        0xFF00,
+        0x100,
+    )
+    mpu.memory[0xFFFC], mpu.memory[0xFFFD], mpu.memory[0xFFFF], mpu.memory[0] = 0x34, 0x12, 1, 2
+    mpu.start_pc = None
+    mpu.reset()
+    assert mpu.pc == 0x1234 and mpu.WordAt(0xFFFF) == 0x0201 and mpu.ByteAt(0x1FFFF) == 1
+    mpu.a, mpu.x, mpu.y, mpu.sp = 0x101, 2, 3, 0x1F4
+    assert repr(mpu) == "       PC  AC XR YR SP NV-BDIZC\n6510: 1234 01 02 03 f4 00110000"
+    assert mpu.bus_dummies
+    mpu.bus_dummies = 0
+    assert mpu._vm.dummies is False
