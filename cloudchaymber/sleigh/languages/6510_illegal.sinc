@@ -2,14 +2,14 @@
 #
 # @include'd AFTER the stock 6502.slaspec, so it reuses that spec's tokens
 # (op/aaa/bbb/cc, imm8/imm16), registers (A X Y S N V Z C), and macros
-# (resultFlags, subtraction_flags1, carry). Adds the 105 opcode bytes the base
+# (resultFlags, subtraction_flags1, carry, illegalReadZpPointer). Adds the 105 opcode bytes the base
 # 6502 spec leaves undefined, so Ghidra's disassembler AND decompiler -- and
 # pypcode -- become illegal-aware.
 #
 # Semantics follow "No More Secrets - NMOS 6510 Unintended Opcodes" (v0.91).
 # This spec targets readable decompilation and consistency with the base 6502
-# spec's idioms; byte/cycle-exact *execution* is owned by the deity_informant Python
-# VM. RRA and ISC share the NMOS
+# spec's idioms; byte/cycle-exact *execution* is owned by cloudchaymber's
+# templates. RRA and ISC share the NMOS
 # ADC/SBC paths of 6510_alu.sinc; ARR carries its own binary and decimal flag rules.
 #
 # The "magic constant" for the unstable ANE/LXA group is chip-/temperature-
@@ -20,14 +20,6 @@
 @define MAGIC "0xee"
 @endif
 
-# A 16-bit pointer fetched from the zero page wraps its high-byte read from $FF
-# to $00 rather than crossing into page 1.
-macro illegalReadZpPointer(ptr, zp) {
-    local lo:2 = zext(zp);
-    local zp1:1 = zp + 1;
-    local hi:2 = zext(zp1);
-    ptr = zext(*:1 lo) | (zext(*:1 hi) << 8);
-}
 
 # ---- RMW illegals: read-modify-write, LDA-family bbb indexing (cc=3) ----------
 # OP3 mirrors the base OP1 memory modes (no immediate / bbb=2 slot), exporting a

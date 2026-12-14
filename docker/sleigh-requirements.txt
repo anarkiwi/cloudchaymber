@@ -1,2 +1,0 @@
-deity-informant==0.76.0
-pypcode==4.1.0

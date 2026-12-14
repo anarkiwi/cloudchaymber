@@ -11,6 +11,8 @@
 - `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`), its subroutine and interrupt
   drivers, and py65's `MPU` over it on any memory object (`PcodeMPU`).
 - `cloudchaymber.masks`, `cloudchaymber.strided`: address masks and strided intervals.
+- `cloudchaymber.sleigh`: a 6510 SLEIGH module for Ghidra and pypcode, every undocumented
+  opcode included (`pip install cloudchaymber[sleigh]`).
 
 ## Install
 
@@ -44,4 +46,4 @@ docker run --rm cloudchaymber
 
 - [docs/isa.md](docs/isa.md): P-Code templates, crates, value sets, the interpreter
 - [docs/flow.md](docs/flow.md): the dataflow framework, index ranges and the program protocol
-- [docs/sleigh.md](docs/sleigh.md): the templates cross-checked against the 6510 SLEIGH module under icicle-emu
+- [docs/sleigh.md](docs/sleigh.md): the 6510 SLEIGH module, its build and its cross-check against the templates under icicle-emu

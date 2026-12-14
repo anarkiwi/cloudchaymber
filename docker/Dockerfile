@@ -17,11 +17,6 @@ COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 RUN rustup component add rustfmt clippy && pip install --no-cache-dir maturin
 
-FROM python:${PYTHON_VERSION}-slim-trixie AS sleigh
-COPY docker/sleigh-requirements.txt /sleigh-requirements.txt
-RUN pip install --no-cache-dir -r /sleigh-requirements.txt \
-    && python -m deity_informant.sleigh.build --out /sleigh
-
 FROM toolchain AS icicle
 WORKDIR /icicle
 COPY tests/icicle/Cargo.toml tests/icicle/Cargo.lock ./
@@ -52,8 +47,7 @@ RUN cargo fmt --all --check \
 
 FROM pydeps AS test
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 PYTHONPATH=/src \
-    CLOUDCHAYMBER_SLEIGH=/sleigh CLOUDCHAYMBER_ICICLE=/usr/local/bin/icicle-6510
-COPY --from=sleigh /sleigh /sleigh
+    CLOUDCHAYMBER_ICICLE=/usr/local/bin/icicle-6510
 COPY --from=icicle /icicle/target/release/icicle-6510 /usr/local/bin/
 WORKDIR /src
 COPY . .
