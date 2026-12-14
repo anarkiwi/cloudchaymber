@@ -2,6 +2,10 @@
 hold, by the code alone (``of_lift``) and in recorded runs (``of_facts``), over loops, masks,
 values related through a shared root, stored cells, the stack, calls and strides."""
 
+import pickle
+import sys
+from pathlib import Path
+
 import pytest
 
 from asm import assemble
@@ -246,3 +250,20 @@ def test_a_patched_jump_s_targets_keep_the_values_reaching_each():
     want = {labels["pick"]: (0, 1), one + 2: (2,), two + 2: (3,)}
     assert {pc: r.values for pc, r in code.items()} == want
     assert {pc: r.values for pc, r in runs.items()} == want
+
+
+def test_the_bench_checks_each_recorded_result(tmp_path, capsys):
+    """``tools/bench_ranges.py`` reruns each recorded call from cold caches: 0 where every
+    result is the recorded one, 1 where one differs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import bench_ranges  # pylint: disable=import-outside-toplevel
+
+    img, labels = assemble(PROGS["stride"])
+    code = ranges.of_lift(*lift_args(img, [labels["play"]], []))
+    got = ranges.index_ranges(code)
+    right, wrong = tmp_path / "right.pkl", tmp_path / "wrong.pkl"
+    right.write_bytes(pickle.dumps((code, None, got)))
+    wrong.write_bytes(pickle.dumps((code, None, {})))
+    assert bench_ranges.main([str(right)]) == 0
+    assert bench_ranges.main([str(right), str(wrong)]) == 1
+    assert "DIFFERS" in capsys.readouterr().out
