@@ -23,8 +23,8 @@ takes time in proportion to the code.
 ## Infeasible sides
 
 `infeasible(image, executed, edges, entries, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed=None, reads=None)` gives `{(branch, target): why}` for the frontier sides that no path
-from `entries` takes.
+states=(), held=None, fixed=None, reads=None)` gives `{(branch, target): why}` for the
+frontier sides that no path from `entries` takes.
 
 The proof runs the value-set analysis of `cloudchaymber.ranges` over the executed and unrun
 code. Its inputs:
