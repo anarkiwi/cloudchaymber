@@ -7,6 +7,8 @@
   dataflow solver and memory oracles.
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
   in certified runs.
+- `cloudchaymber.frontier`: the code runs have not reached, and the branch sides no path
+  takes ([docs/frontier.md](docs/frontier.md)).
 - `cloudchaymber.vsa`: exact value-set steps over the P-Code.
 - `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`), its subroutine and interrupt
   drivers, and py65's `MPU` over it on any memory object (`PcodeMPU`).
