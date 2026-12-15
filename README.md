@@ -2,6 +2,8 @@
 
 6502/6510 instruction semantics and value flow for Python, with a Rust core.
 
+Part of the stack described in deity-informant's [docs/stack.md](https://github.com/anarkiwi/deity-informant/blob/main/docs/stack.md).
+
 - `cloudchaymber.isa`: every opcode's P-Code templates, records and tables.
 - `cloudchaymber.flow`: opcode roles and dependences, lattices, control-flow graphs, a
   dataflow solver and memory oracles.
