@@ -1,7 +1,8 @@
 # Frontier
 
-`cloudchaymber.frontier` finds the code the runs never reached, and proves which branch sides
-no path can take.
+`cloudchaymber.frontier` finds the code the runs never reached, proves which branch sides
+no path can take, says which bits of which bytes a side needs, and bounds the values play's
+stores may leave.
 
 ## Frontier
 
@@ -42,7 +43,9 @@ code. Its inputs:
 - `reads` (`{pc: addresses}`) gives each executed load the addresses the certified runs read:
   where every one holds the proof's values the load reads theirs alone.
 - `held` bounds a stored byte to the values its stores may leave (each a `ByteSet`, the start
-  values among them): its fixed bits are constants of the proof as an unstored byte's are.
+  values among them, as `stored_bits` gives them): its fixed bits are constants of the proof
+  as an unstored byte's are. An immediate whose operand byte is stored reads that byte's
+  values.
 - A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
   record. A branch whose offset is stored goes to the targets of its fetched offsets.
 - Branch edges refine the flags, so a test's fall-through fixes its flag for the next test.
@@ -56,3 +59,66 @@ either way.
 The proof holds relative to the start states' unstored bytes, `held`, and the targets in
 `edges` and the fetched offsets. Code that a state reaches through a target the runs never
 took, or with a data byte the runs never store changed, is outside it.
+
+## Stored bits
+
+`stored_bits(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
+states=(), fixed=None, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
+`stored` outside the stack page and the `volatile` ranges: the values it holds in the start
+states and those each store may leave in it. It is `infeasible`'s `held`; its other
+arguments are `infeasible`'s.
+
+- A store's values are its stored byte (`S`) by the value-set analysis of `ranges` before
+  it: a register's values for `STA`/`STX`/`STY`, `A & X` for `SAX`, the operation's image of
+  the loaded byte for a read-modify-write, any byte where no table models the value (`SHA`,
+  `SHX`, `SHY`, `TAS`). A read-modify-write through an index reads every value its byte may
+  hold, not only the one stored just before it.
+- A store writes its operand's byte; through an index the bytes its index's values reach;
+  else the addresses `writes` (`{pc: addresses}`, the certified stores) gives it; else any
+  stored byte.
+- Only code a path from `entries` reaches counts: a store behind a side the analysis proves
+  untaken stores nothing.
+- The bounds start from the start values and grow until no store leaves a value outside
+  them, each round analysed with the stored bytes holding their bounds. A byte that grows a
+  second time takes the bound the stores give with every stored byte any value. Whatever
+  the rounds, the result is inductive: from bytes within it, no store leaves a byte outside
+  it.
+
+Never-stored bytes have no entry: `infeasible` already holds them to their start values.
+
+## Needed bits
+
+`need(image, executed, edges, side, *, fetches=None)` gives the `Need(branch, target,
+conditions, path, roots, mask, cubes, relation)` of a frontier side (a `Frontier` or
+`(branch, target)`). Nothing runs: each instruction is evaluated by its opcode's tables
+(`flow.semantics.table`) over every value of the chain's roots at once.
+
+- `path` is the chain: back from the branch over the instruction of each one predecessor
+  in `edges`, up to a join, a call, a return, a patched opcode or a repeat.
+- From the branch's flag the chain follows data and address dependences, never control:
+  registers, flags, the stack, and bytes stored and loaded on the chain at known
+  addresses. A store whose address varies (indexed, indirect) ends the chain of each byte
+  it may write; that byte becomes a root after it.
+- A branch on the chain whose flag an instruction of the chain computes joins it: the side
+  needs that branch's way too. `conditions` lists `(pc, flag, value)` for each, the side's
+  own last.
+- `roots` are where the chain starts: a `cell` (a byte at a fixed address), a `load` (the
+  byte read through an index or a pointer at `pc`), an `operand` (a byte of patched code), a
+  `register` (a register or flag at the chain's start) or a `stack` item. Each has `uses`:
+  `value` where the side depends on its value, `address` where it is an index, a pointer
+  byte or a patched operand of a load. Address roots vary over the addresses the songs
+  read, not over bits, so they have no cubes.
+- Executed code no run patches is constant, as is the decimal flag where no executed
+  instruction sets it.
+- `mask` holds, per value root, the bits on which the side depends: bit `i` matters where
+  flipping it changes whether the side is taken for some values of the other roots.
+- With one value root, `cubes` is an irredundant cover by prime cubes of its values that
+  take the side, `(mask, bits)` meaning `v & mask == bits`. `()` means no value takes it,
+  and `((0, 0),)` means every value does.
+- With more than one, `relation` maps each combination of the other value roots' values
+  (for example, the other byte of a `CMP abs`) to the first root's cover.
+
+`cover(sat, bits=8)` is the cover itself, over a boolean array of the `2**bits` values.
+
+What a root is (stored, init-only, song data or constant) is for the caller to decide, from
+its facts: `need` only says which bits of it the side needs.
