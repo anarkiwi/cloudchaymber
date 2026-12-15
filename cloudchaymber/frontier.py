@@ -42,27 +42,21 @@ class Frontier(NamedTuple):
     unrun: tuple
 
 
-def _forms(image, pc, fetches):
-    """The opcodes of the instruction at ``pc``: those the runs fetched there, else the
+def _forms(image, a, fetches):
+    """The values of the code byte at ``a``: those the runs fetched there, else the
     image's."""
-    got = (fetches or {}).get(pc)
-    return sorted(set(got)) if got else [image[pc]]
-
-
-def _operands(image, a, fetches):
-    """The values of the operand byte at ``a``: the runs' fetches, else the image's."""
     got = (fetches or {}).get(a)
     return sorted(set(got)) if got else [image[a]]
 
 
 def _sides(image, pc, fetches):
-    """``[(target, taken)]`` of the branch at ``pc``: its fall-through and each target its
-    operand's values give."""
+    """``[(target, taken)]`` of the branch at ``pc``: its fall-through and each other target
+    its operand's values give."""
     fall = (pc + 2) & 0xFFFF
-    out = {(fall, False)}
-    for v in _operands(image, (pc + 1) & 0xFFFF, fetches):
-        out.add(((fall + s8(v)) & 0xFFFF, True))
-    return sorted(out)
+    out = {fall: False}
+    for v in _forms(image, (pc + 1) & 0xFFFF, fetches):
+        out.setdefault((fall + s8(v)) & 0xFFFF, True)
+    return sorted(out.items())
 
 
 def unrun(image, start, executed, fetches=None):

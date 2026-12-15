@@ -81,7 +81,8 @@ def test_a_side_the_code_fixes_is_infeasible_and_one_data_decides_is_not():
 
 
 def test_a_patched_branch_operand_s_targets_are_those_fetched():
-    """A branch whose offset the runs patch has a side per offset fetched."""
+    """A branch whose offset the runs patch has a side per target fetched, an offset of 0
+    being its fall-through."""
     img, lab = assemble("play:   LDA #$01\nbr:     BNE a\na:      RTS\nb:      RTS\n")
     fetched = {lab["br"] + 1: (0, 1)}
     edges = {(lab["play"], lab["br"]), (lab["br"], lab["a"])}
