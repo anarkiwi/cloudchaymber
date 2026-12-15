@@ -14,7 +14,11 @@ status byte (`pack_status`, `unpack_status`), and `isa.bus_only(ops)` the ops th
 the bus. The classification helpers (`length`, `mode`, `mnemonic`, `is_branch`, `is_read`,
 `is_store`, `is_rmw`, `is_memory`, `s8`), `MEM_MODES`, `ILLEGAL_OPCODES`, the mnemonic families
 (`READ_MNEMONICS`, `STORE_MNEMONICS`, `RMW_MNEMONICS`) and the data addresses of an instruction
-(`pointer_bytes`, `addresses`) are the ISA's tables and predicates over `OPCODES` and `MODE_LEN`.
+(`pointer_bytes`, `addresses`), py65's token for each mode (`MODE_TOKEN`) and a linear
+instruction walker (`walk`) are the ISA's tables and predicates over `OPCODES` and `MODE_LEN`,
+`CYCLES` and `EXTRA` its base cycles and page-cross penalties. They live in
+`cloudchaymber.opcodes`, which needs no native module, and are the stack's only copy:
+jennings builds its core, assembler and disassembler from them.
 
 The templates' source is `tools/lifter.py`, a Python lifter following "No More Secrets" with
 cycle tables from `cloudchaymber.opcodes`.
@@ -25,6 +29,13 @@ cycle tables from `cloudchaymber.opcodes`.
 After a semantic change, edit the lifter, run both tools with `--out`, and rebuild. CI runs both
 with `--check`. `tests/test_gen_pcode.py` checks the files are current and that `isa.template`
 equals the lifter's for every opcode.
+
+## ALU
+
+`cloudchaymber.alu` states the NMOS ALU's arithmetic as Bruce Clark's "Decimal Mode" tutorial
+does: `adc` and `sbc` (`(byte, carry)`, with `flags` `(byte, N, V, Z, C)`; `decimal` the D flag,
+invalid BCD digits included), and `arr`, `rra` and `isc` built on them. `tests/test_alu.py`
+checks every accumulator, operand, carry and D flag against the templates.
 
 ## Crates
 

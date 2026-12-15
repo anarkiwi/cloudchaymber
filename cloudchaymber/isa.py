@@ -4,7 +4,8 @@
 :func:`lift` gives one instruction's P-Code record; :func:`template` an opcode's ops with every
 operand-derived constant bound to its instruction bytes. Varnodes are ``[space, offset, size]``:
 ``c`` constant, ``r`` register (``A X Y SP`` at 0..3, flags ``C Z I D B V N`` at 8..14), ``u``
-unique. :data:`OPCODES` names each opcode's mnemonic and addressing mode.
+unique. :data:`OPCODES` names each opcode's mnemonic and addressing mode; the tables and
+classification helpers are :mod:`.opcodes`'.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .opcodes import (
     ILLEGAL_OPCODES,
     MEM_MODES,
     MODE_LEN,
+    MODE_TOKEN,
     OPCODES,
     READ_MNEMONICS,
     RMW_MNEMONICS,
@@ -34,6 +36,7 @@ from .opcodes import (
     mode,
     pointer_bytes,
     s8,
+    walk,
 )
 
 __all__ = [
@@ -43,6 +46,7 @@ __all__ = [
     "MEM_MODES",
     "OPCODES",
     "MODE_LEN",
+    "MODE_TOKEN",
     "READ_MNEMONICS",
     "RMW_MNEMONICS",
     "STORE_MNEMONICS",
@@ -57,6 +61,7 @@ __all__ = [
     "mode",
     "pointer_bytes",
     "s8",
+    "walk",
     "STATUS_BITS",
     "pack_status",
     "unpack_status",

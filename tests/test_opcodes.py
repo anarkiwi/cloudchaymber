@@ -87,3 +87,25 @@ def test_unstable_store_across_a_page():
     with pytest.raises(ValueError):
         O.addresses(mem(0x9F, 0xFF, 0x12), 0x0800, 0, 1, 0xFF)
     assert O.addresses(mem(0x9F, 0xFF, 0x12), 0x0800, 0xFF, 1, 0xFF, a=0xF3)["data"] == [0x1300]
+
+
+def test_mode_tokens_name_every_mode():
+    assert set(O.MODE_TOKEN) == set(O.MODE_LEN)
+    assert O.MODE_TOKEN["zp"] == "zpg" and O.MODE_TOKEN["absx"] == "abx"
+
+
+def test_walk_steps_by_length():
+    code = bytes([0xA9, 0x01, 0x8D, 0x00, 0x20, 0x60, 0xEA])
+    assert list(O.walk(code, 0, {0x60})) == [0, 2, 5]
+    assert list(O.walk(code, 2)) == [2, 5, 6]
+    assert list(O.walk(bytes([0xEA] * 10), 0, budget=3)) == [0, 1, 2]
+    assert not list(O.walk(code, len(code)))
+
+
+def test_tables_are_complete_and_wellformed():
+    assert len(O.OPCODES) == len(O.CYCLES) == len(O.EXTRA) == 256
+    for op, (mn, md) in O.OPCODES.items():
+        assert 0 <= op <= 0xFF and md in O.MODE_LEN and isinstance(mn, str) and mn
+    jams = {op for op, (mn, _md) in O.OPCODES.items() if mn == "JAM"}
+    assert len(jams) == 12 and {O.CYCLES[op] for op in jams} == {0}
+    assert {O.EXTRA[op] for op, (_mn, md) in O.OPCODES.items() if md == "rel"} == {2}

@@ -9,13 +9,12 @@ interrupt-driven cadence as a 6510 would.
 
 from __future__ import annotations
 
-from .isa import OPCODES, bus_only, lift, pack_status, template, unpack_status
+from .isa import MODE_TOKEN, OPCODES, bus_only, lift, pack_status, template, unpack_status
 
 __all__ = [
     "PcodeVM",
     "PcodeMPU",
     "JAM",
-    "MODE_TOKEN",
     "run_sub",
     "run_irq",
     "run_irq_driven",
@@ -68,22 +67,6 @@ def _emit_line(mn, out, ins):
     raise NotImplementedError(mn)
 
 
-#: The py65 mode token of each addressing mode.
-MODE_TOKEN = {
-    "imm": "imm",
-    "zp": "zpg",
-    "zpx": "zpx",
-    "zpy": "zpy",
-    "abs": "abs",
-    "absx": "abx",
-    "absy": "aby",
-    "indx": "inx",
-    "indy": "iny",
-    "acc": "acc",
-    "impl": "imp",
-    "rel": "rel",
-    "ind": "ind",
-}
 #: The opcodes that lock the CPU up.
 JAM = frozenset(op for op, (mn, _md) in OPCODES.items() if mn == "JAM")
 _EXTRA = {None: 0, "ax": 1, "ay": 1, "iy": 1, "branch": 2}

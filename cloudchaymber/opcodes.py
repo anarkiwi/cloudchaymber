@@ -2,8 +2,9 @@
 
 Maps every opcode byte to ``(mnemonic, mode)`` (all 151 legal + 105 NMOS illegal), with per-mode
 instruction lengths, base cycles, the illegal-opcode set and the classification helpers over
-them. Dependency-free (no native module), so the generators in ``tools/`` read it before any
-build. :mod:`cloudchaymber.isa` re-exports it.
+them, py65's name for each mode and a linear instruction walker. Dependency-free (no native
+module), so the generators in ``tools/`` read it before any build. :mod:`cloudchaymber.isa`
+re-exports it.
 """
 
 __all__ = [
@@ -12,6 +13,7 @@ __all__ = [
     "ILLEGAL_OPCODES",
     "MEM_MODES",
     "MODE_LEN",
+    "MODE_TOKEN",
     "OPCODES",
     "READ_MNEMONICS",
     "RMW_MNEMONICS",
@@ -27,6 +29,7 @@ __all__ = [
     "mode",
     "pointer_bytes",
     "s8",
+    "walk",
 ]
 
 MODE_LEN = {
@@ -45,6 +48,22 @@ MODE_LEN = {
     "ind": 3,
 }
 MEM_MODES = {"zp", "zpx", "zpy", "abs", "absx", "absy", "indx", "indy"}
+#: The py65 mode token of each addressing mode.
+MODE_TOKEN = {
+    "imm": "imm",
+    "zp": "zpg",
+    "zpx": "zpx",
+    "zpy": "zpy",
+    "abs": "abs",
+    "absx": "abx",
+    "absy": "aby",
+    "indx": "inx",
+    "indy": "iny",
+    "acc": "acc",
+    "impl": "imp",
+    "rel": "rel",
+    "ind": "ind",
+}
 
 
 def _build_ops():
@@ -935,3 +954,19 @@ def addresses(mem, pc, x, y, sp, a=None):
         "ptr": [0xFFFE, 0xFFFF] if mn == "BRK" else list(ptr or ()),
         "stack": stack,
     }
+
+
+def walk(mem, pc=0, stop=(), budget=256):
+    """Yield instruction start addresses from ``pc`` in order, stepping by :func:`length`.
+
+    Yields each start address, inclusive of the first whose opcode is in ``stop`` (after which
+    it stops), for at most ``budget`` instructions, or until ``pc`` leaves ``mem``.
+    """
+    for _ in range(budget):
+        if not 0 <= pc < len(mem):
+            return
+        op = mem[pc]
+        yield pc
+        if op in stop:
+            return
+        pc += length(op)
