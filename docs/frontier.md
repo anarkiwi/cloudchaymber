@@ -28,8 +28,10 @@ takes time in proportion to the code.
 The proof runs the value-set analysis of `cloudchaymber.ranges` over the executed and unrun
 code. Its inputs:
 
-- Instruction bytes not in `stored` are constant.
-- A computed jump goes to the targets `edges` record.
+- Every byte not in `stored`, outside the stack page and the `volatile` ranges, holds the
+  image's value: code, and data such as song tables.
+- A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
+  record. A branch whose offset is stored goes to the targets of its fetched offsets.
 - Branch edges refine the flags, so a test's fall-through fixes its flag for the next test.
 - An immediate operand, a set bit and a compare of a bounded register each fix the flag they
   set.
@@ -38,5 +40,6 @@ A side is infeasible where the flag it needs holds only the other value before t
 `why` names the flag and its value. A side whose flag the analysis leaves open is not proven
 either way.
 
-The proof holds relative to the computed-jump targets in `edges`. Code that a state reaches
-through a jump target the runs never took is outside it.
+The proof holds relative to the image's unstored bytes and to the targets in `edges` and the
+fetched offsets. Code that a state reaches through a target the runs never took, or with a
+data byte the runs never store changed, is outside it.
