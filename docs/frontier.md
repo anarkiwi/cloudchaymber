@@ -23,7 +23,7 @@ takes time in proportion to the code.
 ## Infeasible sides
 
 `infeasible(image, executed, edges, entries, stored=(), volatile=(), fetches=None,
-states=(), held=None)` gives `{(branch, target): why}` for the frontier sides that no path
+states=(), held=None, fixed=None, reads=None)` gives `{(branch, target): why}` for the frontier sides that no path
 from `entries` takes.
 
 The proof runs the value-set analysis of `cloudchaymber.ranges` over the executed and unrun
@@ -37,6 +37,10 @@ code. Its inputs:
 - A load through an index reads the values of the bytes its index's values reach, so a read
   of unstored data depends only on its index. A called routine keeps the registers its body
   never writes (`flow.graph.callee_writes`).
+- `fixed`, where given, limits the bytes holding their start values to the code's and its
+  own: any other byte, song data among them, holds any value.
+- `reads` (`{pc: addresses}`) gives each executed load the addresses the certified runs read:
+  where every one holds the proof's values the load reads theirs alone.
 - `held` bounds a stored byte to the values its stores may leave (each a `ByteSet`, the start
   values among them): its fixed bits are constants of the proof as an unstored byte's are.
 - A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
