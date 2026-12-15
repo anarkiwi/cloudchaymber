@@ -250,8 +250,10 @@ class Code:
 def _load(s, pc, mode, opd, mem):
     """``(bytes, why, via, load)`` of the byte a load of ``mode`` and operand ``opd`` at ``pc``
     reads: an immediate its byte; a byte the code stored on every path, or a code byte, its
-    own; else the oracle's value flow, else every byte; ``why`` the reasons it holds them
-    before the load, ``load`` the load's own, ``via`` where they come from."""
+    own; else the oracle's value flow; an unstored data byte
+    (:attr:`.flow.memory.CodeOnly.data`) its values, through an index those of the bytes the
+    index reaches; else every byte; ``why`` the reasons it holds them before the load, ``load``
+    the load's own, ``via`` where they come from."""
     if mode == "imm" and opd is not None:
         return 1 << opd, frozenset(), "imm", f"${pc:04X} loads #${opd:02X}"
     at = (pc + 1) & 0xFFFF if mode == "imm" else opd if mode in ("abs", "zp") else None
@@ -263,6 +265,17 @@ def _load(s, pc, mode, opd, mem):
     if pc in mem.values:
         why = f"${pc:04X} loads the values its operand holds in the runs"
         return mem.values[pc], frozenset(), "runs", why
+    if mem.data and opd is not None and mode in ("abs", "zp", *INDEXED):
+        i = INDEXED.get(mode)
+        wrap = 0xFF if mode.startswith("zp") else 0xFFFF
+        got = mem.read(opd, wrap, 1 if i is None else s.regs[i])
+        if got is not None:
+            return (
+                got,
+                frozenset() if i is None else s.why[i],
+                "data",
+                f"${pc:04X} loads unstored data",
+            )
     return FULL, frozenset(), None, None
 
 
@@ -792,7 +805,7 @@ def reload(s, i, rows):
 
 
 def settle(s, before):
-    """State ``s`` with its preimages kept to the registers it holds, where they changed from
+    """State ``s`` with its preimages kept to the registers it holds where they differ from
     ``before``."""
     if s.regs == before:
         return s

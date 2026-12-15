@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import numpy as np
+
 from .flow import memory as oracles
-from .flow.graph import Graph
+from .flow.graph import Graph, callee_writes
 from .isa import OPCODES, length, s8
 from .ranges import Code, analyse
 
-__all__ = ["Frontier", "TAKEN", "frontier", "infeasible", "unrun"]
+__all__ = ["Frontier", "TAKEN", "frontier", "infeasible", "unrun", "unstored"]
 
 #: Per branch mnemonic the flag it tests and the value that takes it.
 TAKEN = {
@@ -102,12 +104,32 @@ def frontier(image, executed, edges, fetches=None):
 
 
 # pylint: disable-next=too-many-arguments,too-many-locals
-def infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None):
+def infeasible(
+    image,
+    executed,
+    edges,
+    entries,
+    *,
+    stored=(),
+    volatile=(),
+    fetches=None,
+    states=(),
+    held=None,
+    fixed=None,
+    reads=None,
+):
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
     branch, over the executed and unrun code from ``entries``, its flag holds only the value
     of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
-    no value; every other byte holds the image's. A computed jump, or a transfer whose operand
-    is stored, goes where ``edges`` and the fetched operands take it."""
+    no value; every other byte of the code, and of ``fixed`` (None: every byte), holds its
+    value in ``image`` or in one of the other start states ``states`` (images of the whole
+    address space), read direct or through an index, and any other byte any value; an
+    executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
+    such values reads theirs alone;
+    ``held`` ``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) bounds a stored byte
+    to the values it may hold, its start values among them.
+    A computed jump, or a transfer whose operand is stored, goes where ``edges`` and the
+    fetched operands take it."""
     image, stored = bytes(image), frozenset(stored)
     sides = frontier(image, executed, edges, fetches)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
@@ -115,15 +137,49 @@ def infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetch
     jumps = _transfers(image, starts, edges, stored, fetches)
     sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
     graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
-    fixed = {a: image[a] for a in range(0x10000) if a not in stored and not 0x100 <= a < 0x200}
-    before = analyse(Code(graph, oracles.CodeOnly(fixed, volatile)))
+    graph.maydef = callee_writes(graph)
+    only = None if fixed is None else code | set(fixed)
+    data = {**(held or {}), **unstored(image, states, stored, volatile, only)}
+    memory = oracles.CodeOnly({}, volatile, data)
+    for pc, at in (reads or {}).items():
+        if pc in starts and at and all(a in data for a in at):
+            memory.values[pc] = _union(data, at)
+    before = analyse(Code(graph, memory))
     out = {}
     for f in sides:
         flag, value = TAKEN[OPCODES[image[f.branch]][0]]
         need = value if f.taken else 1 - value
-        held = before.get(f.branch)
-        if held is not None and not held.flags[_FLAGS.index(flag)] >> need & 1:
+        got = before.get(f.branch)
+        if got is not None and not got.flags[_FLAGS.index(flag)] >> need & 1:
             out[(f.branch, f.target)] = f"{flag} is {1 - need} before ${f.branch:04X}"
+    return out
+
+
+def _union(data, at):
+    """The values (a :class:`.flow.lattice.ByteSet`) ``data`` gives the addresses ``at``."""
+    out = 0
+    for a in at:
+        out |= data[a]
+    return out
+
+
+def unstored(image, states, stored, volatile=(), only=None):
+    """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) of the bytes outside
+    ``stored``, the stack page and the ``volatile`` ranges, of ``only`` where given: the
+    values each holds in ``image`` and ``states``."""
+    mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8) for m in (image, *states)])
+    keep = np.ones(0x10000, bool)
+    if only is not None:
+        keep[:] = False
+        keep[sorted(only)] = True
+    keep[0x100:0x200] = False
+    keep[sorted(stored)] = False
+    for lo, hi in volatile:
+        keep[lo:hi] = False
+    same = keep & (mem == mem[0]).all(axis=0)
+    out = {int(a): 1 << int(mem[0, a]) for a in np.flatnonzero(same)}
+    for a in np.flatnonzero(keep & ~same):
+        out[int(a)] = sum(1 << int(v) for v in set(mem[:, a].tolist()))
     return out
 
 

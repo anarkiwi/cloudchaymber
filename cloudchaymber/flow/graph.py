@@ -15,7 +15,7 @@ from .semantics import of, role
 
 RETURNS = ("rts", "rti")
 
-__all__ = ["Graph", "UnionFind", "branch_target", "operand"]
+__all__ = ["Graph", "UnionFind", "branch_target", "callee_writes", "operand"]
 
 
 def branch_target(pc, opd):
@@ -233,7 +233,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
             calls = {q: c for q, c in calls.items() if c[0][0] not in bad}
         for pc in rts - set(g.rets):
             g.succ[pc] = list(succ.get(pc, ()))
-        g.maydef = _maydef(g)
+        g.maydef = callee_writes(g)
         g.exits = self.exits
         return g
 
@@ -302,9 +302,10 @@ def _returns(g, jumps):
     return dict(rets)
 
 
-def _maydef(g):
+def callee_writes(g):
     """``{callee: registers}`` of ``g``'s calls: the indexes (A 0, X 1, Y 2) of the registers
-    an instruction its body reaches, or a callee it calls, may write."""
+    an instruction its body reaches, or a callee it calls, may write; an instruction of
+    unknown opcode any."""
     body = {}
     for f in {f for callees, _ in g.calls.values() for f in callees}:
         seen, todo, regs, inner = {f}, [f], set(), set()
@@ -315,7 +316,8 @@ def _maydef(g):
                 nxt = [g.calls[pc][1]]
             else:
                 for mn, mode, _ in g.forms.get(pc, ()):
-                    regs |= {i for i, r in enumerate("AXY") if r in of(mn, mode).writes}
+                    w = "AXY" if mn == "?" else of(mn, mode).writes
+                    regs |= {i for i, r in enumerate("AXY") if r in w}
                 nxt = g.succ.get(pc, ())
             for q in nxt:
                 if q not in seen:

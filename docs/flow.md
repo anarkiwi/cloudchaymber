@@ -115,9 +115,9 @@ copies; the value flow runs over its `called()` copy, whose calls are the `JSR`s
 executed target and whose returns the `RTS`s their bodies reach, wherever every edge the runs
 take from such a return reaches a return node of a caller (a routine whose return the runs
 take elsewhere, having pushed another address, keeps its calls as edges), each callee's
-`maydef` the registers its body and its callees' may write; so a register a routine never
-writes keeps each caller's values across its call. The code ranges are the lift's
-(`Graph.of_lift`).
+`maydef` the registers its body and its callees' may write (`callee_writes`, an unknown
+opcode any); so a register a routine never writes keeps each caller's values across its
+call. The code ranges are the lift's (`Graph.of_lift`).
 
 ## Solving
 
@@ -154,9 +154,11 @@ The clients (all but the first in deity-informant):
 
 ## Memory
 
-Run facts reach an analysis only through a memory oracle: `CodeOnly(consts, volatile)` knows
-the code's constant bytes and the bytes it follows (none of the stack page or the volatile
-ranges); `Facts(P)` adds the value flow, per memory operand the bytes it holds in the runs,
+Run facts reach an analysis only through a memory oracle: `CodeOnly(consts, volatile, data)`
+knows the code's constant bytes and the bytes it follows (none of the stack page or the
+volatile ranges), and `data` the values each byte no store writes may hold: a load reads them
+direct, or through an index the union over the bytes its index's values reach (`read`), so an
+indexed read of constant data depends only on its index; `Facts(P)` adds the value flow, per memory operand the bytes it holds in the runs,
 per indexed load a row of its entries' bytes per index (`operand_values`), and per store
 the bytes the bytes it writes hold (`stored_values`, the facts' cells): a store's byte is one
 of them. `check(ranges,
