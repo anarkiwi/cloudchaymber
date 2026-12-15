@@ -4,7 +4,11 @@
 
 Part of the stack described in deity-informant's [docs/stack.md](https://github.com/anarkiwi/deity-informant/blob/main/docs/stack.md).
 
-- `cloudchaymber.isa`: every opcode's P-Code templates, records and tables.
+- `cloudchaymber.isa`: every opcode's P-Code templates and records, and the stack's only copy
+  of the opcode tables: mnemonics, modes, lengths, cycles, page-cross penalties, the illegal
+  set and the classification helpers.
+- `cloudchaymber.alu`: the NMOS ADC/SBC (decimal mode included), ARR, RRA and ISC as plain
+  functions, checked against the templates.
 - `cloudchaymber.flow`: opcode roles and dependences, lattices, control-flow graphs, a
   dataflow solver and memory oracles.
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
