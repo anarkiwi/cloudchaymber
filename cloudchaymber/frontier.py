@@ -104,20 +104,19 @@ def frontier(image, executed, edges, fetches=None):
 # pylint: disable-next=too-many-arguments,too-many-locals
 def infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None):
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
-    branch, over the executed and unrun code from ``entries`` (computed jumps the ``edges``
-    they take), its flag holds only the value of the other side. ``stored`` are the bytes
-    the runs may write, the rest of the code constant; ``volatile`` ranges hold no value."""
+    branch, over the executed and unrun code from ``entries``, its flag holds only the value
+    of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
+    no value; every other byte holds the image's. A computed jump, or a transfer whose operand
+    is stored, goes where ``edges`` and the fetched operands take it."""
     image, stored = bytes(image), frozenset(stored)
     sides = frontier(image, executed, edges, fetches)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
-    jumps = {}
-    for p, q in sorted(edges):
-        if OPCODES[image[p]][0] == "JMP" and OPCODES[image[p]][1] != "abs":
-            jumps.setdefault(p, []).append(q)
+    jumps = _transfers(image, starts, edges, stored, fetches)
     sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
-    graph, consts = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
-    before = analyse(Code(graph, oracles.CodeOnly(consts, volatile)))
+    graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
+    fixed = {a: image[a] for a in range(0x10000) if a not in stored and not 0x100 <= a < 0x200}
+    before = analyse(Code(graph, oracles.CodeOnly(fixed, volatile)))
     out = {}
     for f in sides:
         flag, value = TAKEN[OPCODES[image[f.branch]][0]]
@@ -125,4 +124,23 @@ def infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetch
         held = before.get(f.branch)
         if held is not None and not held.flags[_FLAGS.index(flag)] >> need & 1:
             out[(f.branch, f.target)] = f"{flag} is {1 - need} before ${f.branch:04X}"
+    return out
+
+
+def _transfers(image, starts, edges, stored, fetches):
+    """``{pc: targets}`` of the computed jumps among ``starts`` and of the transfers whose
+    operand ``stored`` holds: a branch's from its fetched offsets, the others' from
+    ``edges``."""
+    taken = {}
+    for p, q in edges:
+        taken.setdefault(p, set()).add(q)
+    out = {}
+    for p in sorted(starts):
+        mn, mode = OPCODES[image[p]]
+        patched = any((p + k) & 0xFFFF in stored for k in range(1, length(image[p])))
+        if mn == "JMP" and mode != "abs" or patched and mn in ("JMP", "JSR"):
+            out[p] = sorted(taken.get(p, ()))
+        elif patched and mode == "rel":
+            fall = (p + 2) & 0xFFFF
+            out[p] = sorted({(fall + s8(v)) & 0xFFFF for v in _forms(image, p + 1, fetches)})
     return out
