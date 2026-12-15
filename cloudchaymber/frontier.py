@@ -116,13 +116,16 @@ def infeasible(
     states=(),
     held=None,
     fixed=None,
+    reads=None,
 ):
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
     branch, over the executed and unrun code from ``entries``, its flag holds only the value
     of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
     no value; every other byte of the code, and of ``fixed`` (None: every byte), holds its
     value in ``image`` or in one of the other start states ``states`` (images of the whole
-    address space), read direct or through an index, and any other byte any value;
+    address space), read direct or through an index, and any other byte any value; an
+    executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
+    such values reads theirs alone;
     ``held`` ``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) bounds a stored byte
     to the values it may hold, its start values among them.
     A computed jump, or a transfer whose operand is stored, goes where ``edges`` and the
@@ -137,7 +140,11 @@ def infeasible(
     graph.maydef = callee_writes(graph)
     only = None if fixed is None else code | set(fixed)
     data = {**(held or {}), **unstored(image, states, stored, volatile, only)}
-    before = analyse(Code(graph, oracles.CodeOnly({}, volatile, data)))
+    memory = oracles.CodeOnly({}, volatile, data)
+    for pc, at in (reads or {}).items():
+        if pc in starts and at and all(a in data for a in at):
+            memory.values[pc] = _union(data, at)
+    before = analyse(Code(graph, memory))
     out = {}
     for f in sides:
         flag, value = TAKEN[OPCODES[image[f.branch]][0]]
@@ -145,6 +152,14 @@ def infeasible(
         got = before.get(f.branch)
         if got is not None and not got.flags[_FLAGS.index(flag)] >> need & 1:
             out[(f.branch, f.target)] = f"{flag} is {1 - need} before ${f.branch:04X}"
+    return out
+
+
+def _union(data, at):
+    """The values (a :class:`.flow.lattice.ByteSet`) ``data`` gives the addresses ``at``."""
+    out = 0
+    for a in at:
+        out |= data[a]
     return out
 
 

@@ -263,3 +263,36 @@ def test_unstored_is_each_state_s_values_outside_the_stored_stack_and_volatile()
     assert got[0x10] == 0b110 and got[0x20] == 1 << 3 and got[0x40] == 1
     assert 0x30 not in got and 0x150 not in got and 0xD000 not in got and 0xD400 in got
     assert set(F.unstored(a, [b], {0x30}, (), only={0x10, 0x30, 0x150})) == {0x10}
+
+
+#: A table read through a counter play stores, so the code bounds the index nothing; the runs
+#: read only the entries whose bit is clear.
+COUNTED = """
+play:   LDX $FB
+rd:     LDA tab,X
+        AND #$20
+br:     BEQ skip
+        INC $FE
+skip:   INX
+        TXA
+        AND #$03
+        STA $FB
+        RTS
+tab:    .byte 1,2,3,4,$20,$20,$20,$20
+"""
+
+
+def test_an_executed_load_reads_the_values_of_its_certified_addresses():
+    """Where the code bounds an index nothing, the certified addresses of its load, each of
+    an unstored byte, give it their values alone: the side is infeasible; without them, or
+    with one of them stored, it is not."""
+    img, lab = assemble(COUNTED)
+    P = recorded(img, [(lab["play"], 0)] * 8)
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    reads = {pc: at for pc in P.insn for _, st, at in P.accesses(pc) if not st}
+    args = (img, set(P.insn), edges, [lab["play"]])
+    assert reads[lab["rd"]] == frozenset(range(lab["tab"], lab["tab"] + 4))
+    assert not F.infeasible(*args, stored=P.stored)
+    got = F.infeasible(*args, stored=P.stored, reads=reads)
+    assert got == {(lab["br"], lab["br"] + 2): f"Z is 1 before ${lab['br']:04X}"}
+    assert not F.infeasible(*args, stored=P.stored | {lab["tab"]}, reads=reads)
