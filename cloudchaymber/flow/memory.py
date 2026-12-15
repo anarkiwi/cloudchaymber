@@ -26,16 +26,36 @@ def held(a, volatile=()):
 
 class CodeOnly:
     """The code alone: ``consts`` ``{address: byte}`` of the instructions no store writes, and
-    the ``volatile`` ranges; no run's values."""
+    the ``volatile`` ranges; no run's values. ``data`` ``{address: bytes}`` (each a
+    :class:`.ByteSet`) are the bytes no store writes, each the values it holds in some start
+    state: a load reads them direct or through its index (:meth:`read`)."""
 
-    def __init__(self, consts=None, volatile=()):
+    def __init__(self, consts=None, volatile=(), data=None):
         self.consts = dict(consts or {})
         self.volatile = tuple(tuple(r) for r in volatile)
         self.values, self.rows, self.stores = {}, {}, {}
+        self.data = dict(data or {})
+        self._read = {}
 
     def held(self, a):
         """Whether the analysis follows the byte at ``a``."""
         return held(a, self.volatile)
+
+    def read(self, base, wrap, index):
+        """The bytes (a :class:`.ByteSet`) a load of ``base`` plus each byte of ``index`` (a
+        :class:`.ByteSet`), wrapped by ``wrap``, reads from :attr:`data`; None where it may
+        read a byte outside it."""
+        key = (base, wrap, index)
+        if key not in self._read:
+            acc = 0
+            for y in ByteSet.values(index):
+                got = self.data.get((base + y) & wrap)
+                if got is None:
+                    acc = None
+                    break
+                acc |= got
+            self._read[key] = acc
+        return self._read[key]
 
 
 class Facts(CodeOnly):
