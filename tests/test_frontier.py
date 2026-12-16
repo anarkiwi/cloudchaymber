@@ -713,3 +713,118 @@ on:     LDA $FB
     (img,), lab, executed, edges, stored = _facts(src)
     got = F.stored_bits(img, executed, edges, [lab["play"]], stored=stored, fixed=())
     assert got[0xFC] == ByteSet.of([v < 0x10 for v in range(256)])
+
+
+#: A byte play stores masked into an immediate's operand, tested through absolute and indexed
+#: loads; ``patch`` stores ``$FF`` over the mask after the tests.
+OPERAND = """
+play:   LDA $FB
+mask:   AND #$3F
+        STA imm+1
+imm:    LDA #$00
+        AND #$08
+        BEQ on
+on:     BIT imm+1
+bvs:    BVS never
+        LDX #$01
+        LDA imm,X
+bmi:    BMI never
+        INC $FB
+{patch}
+        RTS
+never:  INC $FE
+        RTS
+"""
+
+
+def _held_proof(src):
+    """``(proof, labels)``: the infeasible sides of ``src`` run once per ``$FB`` value, its
+    stores bounded by :func:`stored_bits`."""
+    img, lab = assemble(src)
+    P = recorded(img, [(lab["play"], 0)] * 4)
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    args = (img, set(P.insn), edges, [lab["play"]])
+    kw = {"stored": P.stored, "fetches": P.f.fetches, "fixed": ()}
+    held = F.stored_bits(*args, **kw)
+    return F.infeasible(*args, held=held, **kw), lab
+
+
+def test_a_load_of_a_stored_operand_byte_reads_its_held_values():
+    """A stored immediate operand loaded as data, absolute or through an index the code
+    fixes, holds the values its stores leave: masked, the bits the mask clears fix both
+    sides; with the mask patched to ``$FF`` a loaded byte with the bit set takes each side,
+    and neither is proven."""
+    proof, lab = _held_proof(OPERAND.format(patch=""))
+    assert proof == {
+        (lab["bvs"], lab["never"]): f"V is 0 before ${lab['bvs']:04X}",
+        (lab["bmi"], lab["never"]): f"N is 0 before ${lab['bmi']:04X}",
+    }
+    patched = OPERAND.format(patch="        LDA #$FF\n        STA mask+1")
+    proof, lab = _held_proof(patched)
+    assert not proof
+    img, lab = assemble(patched)
+    img[lab["mask"] + 1] = 0xFF
+    for v, side in ((0x40, "bvs"), (0x80, "bmi")):
+        img[0xFB] = v
+        P = recorded(img, [(lab["play"], 0)])
+        assert lab["never"] in P.succ[lab[side]]
+
+
+#: A song byte read through a pointer, shifted left and stored, then tested: a song byte of
+#: ``$80`` stores 0. ``guard`` tests the stored byte first.
+SHIFTED = """
+play:   LDY #$00
+        LDA ($FB),Y
+        BEQ out
+        ASL A
+        STA $96
+{guard}
+        LAX $96
+br:     BEQ arm
+out:    RTS
+arm:    INC $FE
+        RTS
+song:   .byte $01,$22,$41
+"""
+
+
+def _shifted(guard):
+    """``(proof, labels, image)`` of :data:`SHIFTED` run once per song byte, none ``$80``, the
+    song bytes not fixed but each certified read given."""
+    img, lab = assemble(SHIFTED.format(guard=guard))
+    images = []
+    for k in range(3):
+        m = bytearray(img)
+        m[0xFB], m[0xFC] = (lab["song"] + k) & 0xFF, (lab["song"] + k) >> 8
+        images.append(m)
+    runs = [recorded(m, [(lab["play"], 0)]) for m in images]
+    executed = set().union(*(P.insn for P in runs))
+    edges = {(p, q) for P in runs for p, qs in P.succ.items() for q in qs}
+    stored = set().union(*(P.stored for P in runs))
+    reads = {}
+    for P in runs:
+        for pc in P.insn:
+            for _, st, at in P.accesses(pc):
+                if not st:
+                    reads[pc] = reads.get(pc, frozenset()) | at
+    args = (images[0], executed, edges, [lab["play"]])
+    kw = {"stored": stored, "states": images[1:], "reads": reads, "fixed": ()}
+    held = F.stored_bits(*args, **kw)
+    return F.infeasible(*args, held=held, **kw), lab, images[0]
+
+
+def test_a_byte_shifted_from_song_data_stays_variable():
+    """No song byte of the states is ``$80``, but song data is variable: the shift may store
+    0 and the side is not proven, and the reference VM takes it on a song byte of ``$80``.
+    Guarded by a test of the stored byte on the way, no value takes it, and it is proven."""
+    proof, lab, img = _shifted("")
+    side = (lab["br"], lab["arm"])
+    assert side not in proof
+    img[lab["song"]] = 0x80
+    assert lab["arm"] in recorded(img, [(lab["play"], 0)]).succ[lab["br"]]
+    proof, lab, img = _shifted("        LDA $96\n        BEQ out")
+    side = (lab["br"], lab["arm"])
+    assert proof[side] == f"Z is 0 before ${lab['br']:04X}"
+    for v in range(256):
+        img[lab["song"]] = v
+        assert lab["arm"] not in recorded(img, [(lab["play"], 0)]).succ.get(lab["br"], ())
