@@ -10,17 +10,18 @@ Part of the stack described in deity-informant's [docs/stack.md](https://github.
 - `cloudchaymber.alu`: the NMOS ADC/SBC (decimal mode included), ARR, RRA and ISC as plain
   functions, checked against the templates.
 - `cloudchaymber.flow`: opcode roles and dependences, lattices, control-flow graphs (static
-  successors, control dependence, the bytes of executed instructions), a dataflow solver and
-  memory oracles.
+  successors, control dependence, the bytes of executed instructions and of decoded stores,
+  copies of straight runs, bounded loop inductions), a dataflow solver and memory oracles.
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
   in certified runs.
-- `cloudchaymber.frontier`: the code runs have not reached, the branch sides no path takes
-  over the code and the bytes the caller states fixed (song data varies unless named), the
+- `cloudchaymber.frontier`: the code runs have not reached, the branch sides unreachable by
+  the code alone (`unreachable`, `unreachable_static` from decoded starts) or with the bytes
+  the caller states fixed (song data varies unless named), the
   bits each side needs and the values play's stores may leave
   ([docs/frontier.md](docs/frontier.md)).
 - `cloudchaymber.vsa`: exact value-set steps over the P-Code; `vsa.smc` the code bytes each
   store may write and their values, `vsa.resolve` computed-transfer targets from constant
-  tables ([docs/smc.md](docs/smc.md)).
+  tables and a straight-line value-set `replay` ([docs/smc.md](docs/smc.md)).
 - `cloudchaymber.vm`: a Python P-Code interpreter (`PcodeVM`), its subroutine and interrupt
   drivers, and py65's `MPU` over it on any memory object (`PcodeMPU`).
 - `cloudchaymber.masks`, `cloudchaymber.strided`: address masks and strided intervals.

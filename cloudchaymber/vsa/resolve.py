@@ -22,7 +22,7 @@ from . import (
 )
 from .smc import _carry, _refine
 
-__all__ = ["DEPTH", "Tables", "split_table"]
+__all__ = ["DEPTH", "Tables", "View", "replay", "split_table", "unknown"]
 
 DEPTH, PATHS, SPLITS = 16, 32, 1024
 _FLAGS = (8, 9, 10, 11, 13, 14)
@@ -58,9 +58,11 @@ _SMC = frozenset(("jmp", "jsr", "br"))
 _COMPUTED = frozenset(("jmpind", "rts", "rti"))
 
 
-class _View:
-    """Memory as one path sees it: its overlay ``ov`` (key -1: a store reached any address),
-    else the image byte where constant; ``reads``/``writes`` the addresses accessed."""
+class View:
+    """Memory as one path sees it, the ``mem`` of :func:`.vsa.step`: its overlay ``ov``
+    (``{address: values}`` the path stored; key -1: a store reached any address), else the
+    byte of image ``m`` where bool [65536] ``const`` holds, else any value; ``reads``/``writes``
+    the addresses accessed (bitmasks)."""
 
     __slots__ = ("const", "m", "ov", "own", "reads", "writes")
 
@@ -109,6 +111,38 @@ class _View:
             return
         for a in bits(addrs).tolist():
             self.ov[a] = self.byte(a) | vals
+
+
+def unknown():
+    """The 16 value sets of :func:`.vsa.step` where nothing is known: A, X, Y and SP any byte
+    (SP ``$FF``: stack traffic stays apart from the program's bytes), each flag either value."""
+    regs = [1] * 16
+    regs[0] = regs[1] = regs[2] = TOP8
+    regs[3] = 1 << 0xFF
+    for f in _FLAGS:
+        regs[f] = 3
+    return regs
+
+
+def replay(m, const, path):
+    """``(regs, view)`` after running the straight-line ``path`` (consecutive instruction
+    starts of image ``m``) from :func:`unknown`, memory a :class:`View` over ``const``, the
+    registers those after the last instruction (its fall-through, for a branch): each
+    instruction is stepped (:func:`.vsa.step`) and its successor to the next start of
+    ``path`` taken; where no successor reaches it, registers and stored values are forgotten
+    and the run goes on from the next start."""
+    regs, view = unknown(), View(const, m, {})
+    for k, pc in enumerate(path):
+        out = step(int(m[pc]), pc, regs, view)
+        if k + 1 == len(path):
+            break
+        nxt = [r for _, targets, r in out if targets >> path[k + 1] & 1]
+        if nxt:
+            regs = list(nxt[0])
+        else:
+            regs = unknown()
+            view.ov, view.own = {}, True
+    return regs, view
 
 
 def split_table(m, lo, hi, n, stride=1, high=None):
@@ -231,7 +265,7 @@ class Tables:
         byte on the unsplit path is ``first``) unless its least byte is written data, the byte
         each split reads appended to its cells."""
         regs, ov, fo, key, cells = state
-        idx = _base(op, pc, _View(self.const, self.m, ov))
+        idx = _base(op, pc, View(self.const, self.m, ov))
         if idx is None or -1 in ov:
             return [state]
         r, base, wrap = idx
@@ -254,12 +288,7 @@ class Tables:
         ``path``, split at path indices ``split`` ``{index: first}``; ``cells`` ``((address,
         (pc, base, first)),)`` the bytes table loads read; ``trace`` gets each step's
         ``(reads, writes, first)``, ``first`` the least byte an indexed load may read."""
-        regs = [1] * 16
-        regs[0] = regs[1] = regs[2] = TOP8
-        regs[3] = 1 << 0xFF
-        for f in _FLAGS:
-            regs[f] = 3
-        states, out, split = [(regs, {}, {}, (), ())], [], split or {}
+        states, out, split = [(unknown(), {}, {}, (), ())], [], split or {}
         for i, (pc, flag) in enumerate(path):
             op = int(self.m[pc])
             t = template(op)
@@ -269,10 +298,10 @@ class Tables:
                 for st in states
                 for s in (self._splits(op, pc, st, split[i]) if i in split else [st])
             ):
-                view, origins = _View(self.const, self.m, ov), {}
+                view, origins = View(self.const, self.m, ov), {}
                 succ = step(op, pc, list(regs), view, origins)
                 if trace is not None:
-                    idx = _base(op, pc, _View(self.const, self.m, ov))
+                    idx = _base(op, pc, View(self.const, self.m, ov))
                     first = None
                     if idx is not None and regs[idx[0]]:
                         first = (idx[1] + (regs[idx[0]] & -regs[idx[0]]).bit_length() - 1) & idx[2]
