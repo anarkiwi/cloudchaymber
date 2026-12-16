@@ -7,6 +7,7 @@ allows: the branch's flag before it holds only the other value (:mod:`.ranges`).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -24,6 +25,7 @@ from .ranges import Code, _operand, _Op, _registers, analyse
 
 __all__ = [
     "Frontier",
+    "Relation",
     "TAKEN",
     "frontier",
     "infeasible",
@@ -386,7 +388,31 @@ class Need(NamedTuple):
     roots: tuple
     mask: tuple
     cubes: tuple | None
-    relation: dict | None
+    relation: Relation | None
+
+
+class Relation(Mapping):
+    """Per value of the other value roots (a tuple, in order) the first one's cover: each
+    cover solved when asked, from the first root's values taking the side with the others
+    at that value, the others' bits the side does not need ignored (``mask``)."""
+
+    def __init__(self, sat, mask, bits):
+        self._sat, self._mask, self._bits = sat, tuple(mask), bits
+
+    def __getitem__(self, key):
+        key = tuple(key)
+        if len(key) != self._sat.ndim - 1 or not all(
+            0 <= v < n for v, n in zip(key, self._sat.shape[1:])
+        ):
+            raise KeyError(key)
+        row = self._sat[(slice(None),) + tuple(v & m for v, m in zip(key, self._mask))]
+        return _cover(ByteSet.of(row), self._bits)
+
+    def __iter__(self):
+        return np.ndindex(*self._sat.shape[1:])
+
+    def __len__(self):
+        return int(np.prod(self._sat.shape[1:]))
 
 
 _INDIRECT = {"indx": "X", "indy": "Y"}
@@ -431,13 +457,7 @@ def need(image, executed, edges, side, *, fetches=None):
     if len(values) <= 1:
         cubes = cover(sat, _size(values[0]) if values else 0)
     else:
-        rows = np.packbits(
-            np.moveaxis(sat, 0, -1).reshape(-1, sat.shape[0]), axis=1, bitorder="little"
-        )
-        each, back = np.unique(rows, axis=0, return_inverse=True)
-        covers = [_cover(int.from_bytes(r.tobytes(), "little"), _size(values[0])) for r in each]
-        keys = np.ndindex(*sat.shape[1:])
-        relation = {key: covers[i] for key, i in zip(keys, back.reshape(-1).tolist())}
+        relation = Relation(sat, mask[1:], _size(values[0]))
     return Need(branch, target, conditions, tuple(path), roots, mask, cubes, relation)
 
 

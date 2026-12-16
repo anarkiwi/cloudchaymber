@@ -127,8 +127,10 @@ conditions, path, roots, mask, cubes, relation)` of a frontier side (a `Frontier
 - With one value root, `cubes` is an irredundant cover by prime cubes of its values that
   take the side, `(mask, bits)` meaning `v & mask == bits`. `()` means no value takes it,
   and `((0, 0),)` means every value does.
-- With more than one, `relation` maps each combination of the other value roots' values
-  (for example, the other byte of a `CMP abs`) to the first root's cover.
+- With more than one, `relation` (a `Relation`, a mapping) maps each combination of the
+  other value roots' values (for example, the other byte of a `CMP abs`) to the first
+  root's cover. Each cover is solved when its key is asked for, with the key's bits the side
+  does not need (`mask`) ignored, so a caller pays only for the keys it looks up.
 
 `cover(sat, bits=8)` is the cover itself, over a boolean array of the `2**bits` values.
 
