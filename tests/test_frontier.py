@@ -5,6 +5,7 @@ from asm import assemble
 from runs import recorded
 
 from cloudchaymber import frontier as F
+from cloudchaymber.flow.lattice import ByteSet
 
 #: A flag only data decides (one side never run), a branch the immediate before it fixes,
 #: one on the fall-through of a branch on the same flag, a set bit, and a compare of a
@@ -296,3 +297,390 @@ def test_an_executed_load_reads_the_values_of_its_certified_addresses():
     got = F.infeasible(*args, stored=P.stored, reads=reads)
     assert got == {(lab["br"], lab["br"] + 2): f"Z is 1 before ${lab['br']:04X}"}
     assert not F.infeasible(*args, stored=P.stored | {lab["tab"]}, reads=reads)
+
+
+def _cubed(cubes, v):
+    """Whether one of ``cubes`` holds ``v``."""
+    return any(v & m == b for m, b in cubes)
+
+
+def _taken(src, side, at, values):
+    """Per value of ``values`` put at address ``at``, whether one call of ``src``'s ``play``
+    takes ``side`` (labels ``(branch, target)``), by the reference VM."""
+    img, lab = assemble(src)
+    branch, target = lab[side[0]], lab[side[1]]
+    out = {}
+    for v in values:
+        m = bytearray(img)
+        for a, x in zip(at, v if isinstance(v, tuple) else (v,)):
+            m[a] = x
+        P = recorded(m, [(lab["play"], 0)])
+        out[v] = target in P.succ.get(branch, ())
+    return out
+
+
+def _need(src, side, *zps):
+    """``(need, labels)`` of ``side`` (labels) of ``src`` run once from each of ``zps`` at
+    ``$FB``."""
+    images, lab, executed, edges, _ = _facts(src, *zps)
+    return F.need(images[0], executed, edges, (lab[side[0]], lab[side[1]])), lab
+
+
+#: fuzz-vflag-2's arm: a voice's byte copied to the zero page and tested by ``BIT``; the arm
+#: needs the ``BVC`` to fall through and the ``BMI`` taken.
+VFLAG = """
+play:   LDX #$01
+        LDA cell,X
+        STA $F2
+        BIT $F2
+bvc:    BVC out
+bmi:    BMI arm
+out:    RTS
+arm:    INC $FE
+        RTS
+cell:   .byte $00,$61,$8D
+"""
+
+
+def test_need_bit_v_and_n_set_together_by_one_cube():
+    """The ``BIT`` of a copied byte needs bits 7 and 6 set together: one cube, the load of the
+    byte its value root and the index an address root; the reference VM agrees on every
+    value."""
+    got, lab = _need(VFLAG, ("bmi", "arm"))
+    assert got.conditions == ((lab["bvc"], "V", 1), (lab["bmi"], "N", 1))
+    assert got.roots == (F.Root("load", lab["cell"], lab["play"] + 2, frozenset({"value"})),)
+    assert got.mask == (0xC0,) and got.cubes == ((0xC0, 0xC0),) and got.relation is None
+    run = _taken(VFLAG, ("bmi", "arm"), [lab["cell"] + 1], range(256))
+    assert run == {v: _cubed(got.cubes, v) for v in range(256)}
+
+
+#: A byte masked and compared, a counter decremented, and a byte shifted into the carry.
+SHAPES = {
+    "AND #$1F\n        CMP #$03\nbr:     BCS arm": "LDA $FB",
+    "DEC $FB\nbr:     BPL arm": "NOP",
+    "LSR A\nbr:     BCS arm": "LDA $FB",
+    "AND #$FE\nbr:     BEQ arm": "LDA $FB",
+}
+
+
+def test_need_cubes_match_the_reference_vm():
+    """Each chain's cubes hold exactly the values of its root the reference VM takes the side
+    with, its mask exactly the bits that change it."""
+    for body, head in SHAPES.items():
+        src = f"play:   {head}\n        {body}\n        RTS\narm:    INC $FE\n        RTS\n"
+        got, _ = _need(src, ("br", "arm"))
+        (root,) = got.roots
+        assert root.kind == "cell" and root.at == 0xFB and root.uses == {"value"}
+        run = _taken(src, ("br", "arm"), [0xFB], range(256))
+        assert run == {v: _cubed(got.cubes, v) for v in range(256)}, body
+        flips = 0
+        for i in range(8):
+            if any(run[v] != run[v ^ 1 << i] for v in range(256)):
+                flips |= 1 << i
+        assert got.mask == (flips,), body
+
+
+#: Two bytes compared: a relation.
+CMP = """
+play:   LDA $FB
+        CMP $FC
+br:     BEQ arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+
+
+def test_need_relates_two_roots_compared():
+    """``CMP abs`` relates its two bytes: for each value of the other, the one value of the
+    first taking the side."""
+    got, _ = _need(CMP, ("br", "arm"), (1, 2))
+    assert [(r.kind, r.at) for r in got.roots] == [("cell", 0xFB), ("cell", 0xFC)]
+    assert got.cubes is None and got.mask == (0xFF, 0xFF)
+    assert all(got.relation[(b,)] == ((0xFF, b),) for b in range(256))
+    pairs = [(5, 5), (5, 6), (0x80, 0x80), (0, 0xFF)]
+    run = _taken(CMP, ("br", "arm"), [0xFB, 0xFC], pairs)
+    assert run == {(a, b): _cubed(got.relation[(b,)], a) for a, b in pairs}
+
+
+#: An index loaded from a byte and a pointer in the zero page.
+POINTER = """
+play:   LDY $FD
+        LDA ($FB),Y
+br:     BEQ arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+
+
+def test_need_reports_index_and_pointer_roots_as_addresses():
+    """A load through a pointer is the value root; the pointer's bytes and the index's byte
+    are address roots, with no cubes of their own."""
+    got, lab = _need(POINTER, ("br", "arm"), (0x00, 0x20, 0x00))
+    load = F.Root("load", 0xFB, lab["play"] + 2, frozenset({"value"}))
+    assert got.roots[0] == load and got.cubes == ((0xFF, 0x00),) and len(got.mask) == 1
+    address = {(r.kind, r.at) for r in got.roots[1:]}
+    assert address == {("cell", 0xFB), ("cell", 0xFC), ("cell", 0xFD)}
+    assert all(r.uses == {"address"} for r in got.roots[1:])
+
+
+#: A value pushed and pulled back, a byte stored through an index that may write the cell,
+#: and a value at a join.
+STACKED = """
+play:   LDA $FB
+        PHA
+        LDA #$00
+        PLA
+        STA $F0
+        LDX $FC
+        STA $E0,X
+cut:    LDA $F0
+        ORA $FD
+br:     BMI arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+
+
+def test_need_follows_the_stack_and_cuts_at_a_store_that_may_alias():
+    """A pulled value is its pushed one; a zero-page cell an indexed store may write starts
+    the chain after that store; ``ORA`` relates it to its operand's byte."""
+    got, lab = _need(STACKED, ("br", "arm"), (0, 1, 0))
+    kinds = {(r.kind, r.at): r for r in got.roots}
+    assert kinds[("cell", 0xF0)].pc == lab["cut"] and ("cell", 0xFB) not in kinds
+    assert ("cell", 0xFD) in kinds and got.relation is not None
+    assert got.relation[(0,)] == ((0x80, 0x80),)
+    assert all(c == ((0, 0),) for k, c in got.relation.items() if k[0] & 0x80)
+
+
+def test_need_follows_a_value_through_the_stack():
+    """A pulled byte is the one pushed, whatever the chain loads between."""
+    src = "play:   LDA $FB\n        PHA\n        LDA #$00\n        PLA\nbr:     BMI arm\n"
+    got, _ = _need(src + "        RTS\narm:    INC $FE\n        RTS\n", ("br", "arm"))
+    assert [(r.kind, r.at) for r in got.roots] == [("cell", 0xFB)]
+    assert got.cubes == ((0x80, 0x80),)
+
+
+def test_need_starts_at_a_join_with_its_registers():
+    """A branch on a flag set before a join starts there: the flag is a register root."""
+    src = """
+play:   LDA $FB
+        BEQ j
+        NOP
+j:      NOP
+br:     BMI arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+    got, lab = _need(src, ("br", "arm"), (0x80,), (0,))
+    assert got.path == (lab["j"], lab["br"])
+    assert got.roots == (F.Root("register", "N", lab["j"], frozenset({"value"})),)
+    assert got.cubes == ((1, 1),) and got.mask == (1,)
+
+
+def test_need_reads_a_patched_operand_as_the_byte_stored_into_it():
+    """An immediate whose operand play patches reads the byte stored there on the chain; one
+    patched before the chain is an operand root."""
+    src = """
+play:   LDA $FB
+        STA imm+1
+imm:    LDA #$00
+        AND #$08
+br:     BEQ arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+    img, lab = assemble(src)
+    P = recorded(img, [(lab["play"], 0)])
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    fetches = {lab["imm"] + 1: (0,)}
+    got = F.need(img, set(P.insn), edges, (lab["br"], lab["arm"]), fetches=fetches)
+    assert [(r.kind, r.at) for r in got.roots] == [("cell", 0xFB)]
+    assert got.cubes == ((0x08, 0x00),)
+    path = {(p, q) for p, q in edges if p >= lab["imm"]}
+    got = F.need(img, set(P.insn), path, (lab["br"], lab["arm"]), fetches=fetches)
+    assert [(r.kind, r.at) for r in got.roots] == [("operand", lab["imm"] + 1)]
+
+
+def test_need_takes_the_decimal_flag_as_a_root_only_where_play_sets_it():
+    """``ADC`` reads the decimal flag: a root where executed code sets it, else binary."""
+    body = """
+play:   LDA $FC
+        BEQ add
+        {}
+add:    LDA $FB
+        CLC
+        ADC #$01
+br:     BCS arm
+        RTS
+arm:    INC $FE
+        RTS
+"""
+    got, _ = _need(body.format("NOP"), ("br", "arm"), (0, 0), (0, 1))
+    assert [r.at for r in got.roots] == [0xFB] and got.cubes == ((0xFF, 0xFF),)
+    got, _ = _need(body.format("SED"), ("br", "arm"), (0, 0), (0, 1))
+    assert [r.at for r in got.roots] == [0xFB, "D"] and got.relation[(0,)] == ((0xFF, 0xFF),)
+
+
+def test_cover_is_irredundant_and_exact():
+    """The cover holds exactly the values given, each cube prime and needed."""
+    rng = __import__("random").Random(7)
+    for _ in range(60):
+        sat = [rng.random() < 0.3 for _ in range(256)]
+        got = F.cover(sat)
+        held = [_cubed(got, v) for v in range(256)]
+        assert held == sat
+        for k in range(len(got)):
+            rest = got[:k] + got[k + 1 :]
+            assert any(sat[v] and not _cubed(rest, v) for v in range(256))
+    assert not F.cover([False] * 256) and F.cover([True] * 256) == ((0, 0),)
+    assert F.cover([False, True], 1) == ((1, 1),)
+
+
+#: A counter's low nibble made 30..3F, stored by every store mode (``SAX`` of it and $F0, each
+#: read-modify-write of a byte the same call stores it into first, carry clear), and the
+#: counter stepped.
+MODES = """
+play:   LDA $FB
+        AND #$0F
+        ORA #$30
+        LDX #$02
+        LDY #$03
+        STA $10
+        STA $0300
+        STA $10,X
+        STA $0300,X
+        STA $0300,Y
+        STA ($40,X)
+        STA ($44),Y
+        STX $20
+        STX $20,Y
+        STX $0320
+        STY $28
+        STY $28,X
+        STY $0328
+        SHX $0360,Y
+        TAX
+        STX $30
+        STY $31,X
+        LDX #$F0
+        SAX $38
+        SAX $38,Y
+        SAX $0338
+        SAX ($46,X)
+        LDX #$02
+{rmw}
+        INC $FB
+        RTS
+"""
+#: Each read-modify-write opcode and mode, of a byte stored first.
+RMW = [
+    (mn, mode)
+    for mn in ("INC", "DEC", "ASL", "LSR", "ROL", "ROR", "SLO", "RLA", "SRE", "RRA", "DCP", "ISC")
+    for mode in ("zp", "abs", "zpx", "absx")
+    if not (mn in ("SLO", "RLA", "SRE", "RRA", "DCP", "ISC") and mode == "zpx")
+]
+
+
+def _modes():
+    """``(image, labels, P)`` of :data:`MODES` called once per counter value."""
+    lines = []
+    for k, (mn, mode) in enumerate(RMW):
+        at = 0x0400 + 2 * k
+        opd = f"${at:04X}" + (",X" if mode.endswith("x") else "")
+        to = f"${at + (2 if mode.endswith('x') else 0):04X}"
+        if mode.startswith("zp"):
+            at = 0x50 + 3 * k
+            opd = f"${at:02X}" + (",X" if mode.endswith("x") else "")
+            to = f"${at + (2 if mode.endswith('x') else 0):02X}"
+        lines += ["        LDA $FB", "        AND #$0F", "        ORA #$30", "        CLC"]
+        lines += [f"        STA {to}", f"        {mn} {opd}"]
+    img, lab = assemble(MODES.format(rmw="\n".join(lines)))
+    img[0x40], img[0x41], img[0x42], img[0x43] = 0, 0, 0x10, 0x03
+    img[0x44], img[0x45], img[0x48], img[0x49] = 0x20, 0x03, 0x30, 0x03
+    return img, lab, recorded(img, [(lab["play"], 0)] * 256)
+
+
+def test_stored_bits_are_the_values_each_store_mode_writes():
+    """For every store mode the bytes a store may leave are exactly those the reference VM
+    stores over every value of the counter, its own start value among them: a store of a
+    register its value set, ``SAX`` its registers' and, a read-modify-write the image of the
+    bytes stored into it first; through a pointer the addresses the runs write. A
+    read-modify-write through an index reads every value its byte may hold, not the one
+    stored just before, so it holds more; a store of a value no table models (``SHX``) any
+    byte."""
+    img, lab, P = _modes()
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    writes = {pc: at for pc in P.insn for _, st, at in P.accesses(pc) if st}
+    got = F.stored_bits(img, set(P.insn), edges, [lab["play"]], stored=P.stored, writes=writes)
+    assert set(got) == set(P.stored) - set(range(0x100, 0x200))
+    indexed = set()
+    for k, (_, mode) in enumerate(RMW):
+        if mode.endswith("x"):
+            indexed.add((0x50 + 3 * k if mode == "zpx" else 0x400 + 2 * k) + 2)
+    for a, values in P.f.cells.items():
+        if 0x100 <= a < 0x200:
+            continue
+        if a in indexed or a == 0x0363:
+            assert set(values) < set(ByteSet.values(got[a])), f"${a:04X}"
+        else:
+            assert ByteSet.values(got[a]) == tuple(sorted(values)), f"${a:04X}"
+    assert ByteSet.values(got[0x38]) == (0, 0x30) and got[0xFB] == ByteSet.top
+    assert got[0x0363] == ByteSet.top
+
+
+def test_a_store_of_no_known_address_may_write_every_stored_byte():
+    """Without the addresses the runs write, a store through a pointer may write any stored
+    byte: each holds its values too."""
+    img, lab, P = _modes()
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    got = F.stored_bits(img, set(P.insn), edges, [lab["play"]], stored=P.stored)
+    nibble = ByteSet.of([0x30 <= v < 0x40 for v in range(256)])
+    assert all(v & nibble == nibble for a, v in got.items() if a != 0xFB)
+    for a, values in P.f.cells.items():
+        if not 0x100 <= a < 0x200:
+            assert set(values) <= set(ByteSet.values(got[a]))
+
+
+def test_stored_bits_prove_a_bit_no_store_sets():
+    """A byte stored only masked holds no value with the masked bits: the side testing them is
+    infeasible; patched to keep every bit, the mask proves nothing."""
+    (img,), lab, executed, edges, stored = _facts(MASKED)
+    args = (img, executed, edges, [lab["play"]])
+    held = F.stored_bits(*args, stored=stored)
+    assert held[0xFC] == ByteSet.of([v < 0x40 for v in range(256)]) | 1 << img[0xFC]
+    got = F.infeasible(*args, stored=stored, held=held)
+    assert got == {(lab["br"], lab["never"]): f"V is 0 before ${lab['br']:04X}"}
+    patched = MASKED.replace(
+        "        INC $FB\n", "        INC $FB\n        LDA #$FF\n        STA mask+1\n"
+    )
+    patched = patched.replace("        AND #$3F", "mask:   AND #$3F")
+    (img,), lab, executed, edges, stored = _facts(patched)
+    fetches = {lab["mask"] + 1: (0x3F,)}
+    args = (img, executed, edges, [lab["play"]])
+    held = F.stored_bits(*args, stored=stored, fetches=fetches)
+    assert held[lab["mask"] + 1] == 1 << 0x3F | 1 << 0xFF and held[0xFC] == ByteSet.top
+    assert not F.infeasible(*args, stored=stored, held=held, fetches=fetches)
+
+
+def test_stored_bits_skip_code_no_path_reaches():
+    """A store behind a side the analysis proves untaken leaves nothing: the code there runs
+    on no path, though the frontier decodes it."""
+    src = """
+play:   LDA #$00
+        BEQ on
+        LDA $FB
+        STA $FC
+on:     LDA $FB
+        AND #$0F
+        STA $FC
+        INC $FB
+        RTS
+"""
+    (img,), lab, executed, edges, stored = _facts(src)
+    got = F.stored_bits(img, executed, edges, [lab["play"]], stored=stored)
+    assert got[0xFC] == ByteSet.of([v < 0x10 for v in range(256)])

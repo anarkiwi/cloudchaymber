@@ -7,16 +7,29 @@ allows: the branch's flag before it holds only the other value (:mod:`.ranges`).
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
 
+from .flow import lattice as L
+from .flow.lattice import ByteSet
 from .flow import memory as oracles
+from .flow import semantics as S
 from .flow.graph import Graph, callee_writes
+from .flow.semantics import of
 from .isa import OPCODES, length, s8
-from .ranges import Code, analyse
+from .ranges import INDEXED, Code, _operand, _Op, _registers, analyse
 
-__all__ = ["Frontier", "TAKEN", "frontier", "infeasible", "unrun", "unstored"]
+__all__ = [
+    "Frontier",
+    "TAKEN",
+    "frontier",
+    "infeasible",
+    "stored_bits",
+    "unrun",
+    "unstored",
+]
 
 #: Per branch mnemonic the flag it tests and the value that takes it.
 TAKEN = {
@@ -103,6 +116,30 @@ def frontier(image, executed, edges, fetches=None):
     return out
 
 
+def _code(image, executed, edges, entries, stored, volatile, fetches, states, held, fixed, reads):
+    """``(sides, starts, code)``: the frontier of ``image`` and the :class:`.ranges.Code` of its
+    executed and unrun code from ``entries`` that :func:`infeasible` and :func:`stored_bits`
+    analyse (their arguments)."""
+    sides = frontier(image, executed, edges, fetches)
+    starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
+    code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
+    jumps = _transfers(image, starts, edges, stored, fetches)
+    sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
+    graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
+    graph.maydef = callee_writes(graph)
+    only = None if fixed is None else code | set(fixed)
+    data = {**(held or {}), **unstored(image, states, stored, volatile, only)}
+    memory = oracles.CodeOnly({}, volatile, data)
+    for pc, at in (reads or {}).items():
+        if pc in starts and at and all(a in data for a in at):
+            memory.values[pc] = _union(data, at)
+    for pc in starts:
+        at = (pc + 1) & 0xFFFF
+        if at in stored and at in data and any(m == "imm" for _, m, _ in graph.forms[pc]):
+            memory.values[pc] = data[at]
+    return sides, starts, Code(graph, memory)
+
+
 # pylint: disable-next=too-many-arguments,too-many-locals
 def infeasible(
     image,
@@ -127,32 +164,120 @@ def infeasible(
     executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
     such values reads theirs alone;
     ``held`` ``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) bounds a stored byte
-    to the values it may hold, its start values among them.
+    to the values it may hold, its start values among them (:func:`stored_bits`).
     A computed jump, or a transfer whose operand is stored, goes where ``edges`` and the
     fetched operands take it."""
     image, stored = bytes(image), frozenset(stored)
-    sides = frontier(image, executed, edges, fetches)
-    starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
-    code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
-    jumps = _transfers(image, starts, edges, stored, fetches)
-    sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
-    graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
-    graph.maydef = callee_writes(graph)
-    only = None if fixed is None else code | set(fixed)
-    data = {**(held or {}), **unstored(image, states, stored, volatile, only)}
-    memory = oracles.CodeOnly({}, volatile, data)
-    for pc, at in (reads or {}).items():
-        if pc in starts and at and all(a in data for a in at):
-            memory.values[pc] = _union(data, at)
-    before = analyse(Code(graph, memory))
+    args = (stored, volatile, fetches, states, held, fixed, reads)
+    sides, _, code = _code(image, executed, edges, entries, *args)
+    before = analyse(code)
     out = {}
     for f in sides:
         flag, value = TAKEN[OPCODES[image[f.branch]][0]]
-        need = value if f.taken else 1 - value
+        want = value if f.taken else 1 - value
         got = before.get(f.branch)
-        if got is not None and not got.flags[_FLAGS.index(flag)] >> need & 1:
-            out[(f.branch, f.target)] = f"{flag} is {1 - need} before ${f.branch:04X}"
+        if got is not None and not got.flags[_FLAGS.index(flag)] >> want & 1:
+            out[(f.branch, f.target)] = f"{flag} is {1 - want} before ${f.branch:04X}"
     return out
+
+
+# pylint: disable-next=too-many-arguments
+def stored_bits(
+    image,
+    executed,
+    edges,
+    entries,
+    *,
+    stored=(),
+    volatile=(),
+    fetches=None,
+    states=(),
+    fixed=None,
+    reads=None,
+    writes=None,
+):
+    """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) per byte of ``stored``
+    outside the stack page and the ``volatile`` ranges: the values it holds in ``image`` and
+    ``states`` and those each store of the executed and unrun code from ``entries`` may leave
+    in it, the stored byte's values (``S``) by the value-set analysis before the store. A store
+    writes its operand's byte, through an index the bytes its index's values reach, else the
+    bytes ``writes`` (``{pc: addresses}``) gives it, else any of them. The bounds grow from
+    the start values until the stores leave no value outside them, each analysed with the
+    stored bytes holding their bounds; a byte growing a second time takes the bound the
+    stores give with every stored byte any value. The other arguments are
+    :func:`infeasible`'s, whose ``held`` the result is."""
+    image, stored = bytes(image), frozenset(stored)
+    keep = sorted(a for a in stored if oracles.held(a, volatile))
+    start = _start_values(image, states, keep)
+
+    def step(held):
+        args = (stored, volatile, fetches, states, held, fixed, reads)
+        _, starts, code = _code(image, executed, edges, entries, *args)
+        got = dict(start)
+        for value, at in _stores(code, analyse(code, False), starts, keep, writes or {}):
+            for a in at:
+                if a in got:
+                    got[a] |= value
+        return got
+
+    bound = step(None)
+    held, grown = dict(start), set()
+    while True:
+        got = {a: v & bound[a] for a, v in step(held).items()}
+        more = [a for a, v in got.items() if v & ~held[a]]
+        if not more:
+            return got
+        for a in more:
+            held[a] = bound[a] if a in grown else held[a] | got[a]
+            grown.add(a)
+
+
+def _start_values(image, states, keep):
+    """``{address: bytes}`` of the addresses ``keep``: the values each holds in ``image`` and
+    ``states``."""
+    if not keep:
+        return {}
+    at = np.asarray(keep, np.intp)
+    mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8)[at] for m in (image, *states)])
+    return {a: L.ByteSet.of(np.isin(np.arange(256), mem[:, k])) for k, a in enumerate(keep)}
+
+
+def _stores(code, before, starts, keep, writes):
+    """``[(bytes, addresses)]`` per store of ``code`` among ``starts`` that a value reaches:
+    the bytes it may store (:func:`stored_bits`) and the addresses of ``keep`` it may write."""
+    out = []
+    for pc in sorted(starts):
+        s = before.get(pc)
+        if s is None:
+            continue
+        for form in code.forms.get(pc, ()):
+            if form[0] == "?":
+                out.append((L.ByteSet.top, keep))
+                continue
+            r = of(form[0], form[1])
+            if not r.stores:
+                continue
+            op = S.opcode(form[0], form[1])
+            v = S.values(op)
+            value = L.ByteSet.top
+            if v.outs.get("S") is not None:
+                o = _Op(pc, r, v, op, form[2], _operand(s, form, v, code.memory, pc))
+                value = _registers(s, o, code)[1]["S"]
+            out.append((value, _written(s, pc, r, form[2], keep, writes)))
+    return out
+
+
+def _written(s, pc, r, opd, keep, writes):
+    """The addresses a store of role ``r`` and operand ``opd`` at ``pc`` may write from state
+    ``s`` (:func:`stored_bits`)."""
+    if r.mode in ("abs", "zp") and opd is not None:
+        return (opd,)
+    if pc in writes:
+        return tuple(writes[pc])
+    if r.mode in INDEXED and opd is not None and not r.wild:
+        wrap = 0xFF if r.mode.startswith("zp") else 0xFFFF
+        return tuple({(opd + x) & wrap for x in L.ByteSet.values(s.regs[INDEXED[r.mode]])})
+    return keep
 
 
 def _union(data, at):
@@ -200,3 +325,434 @@ def _transfers(image, starts, edges, stored, fetches):
             fall = (p + 2) & 0xFFFF
             out[p] = sorted({(fall + s8(v)) & 0xFFFF for v in _forms(image, p + 1, fetches)})
     return out
+
+
+class Root(NamedTuple):
+    """A byte or flag a side's chain starts from (:func:`need`): ``kind`` ``cell`` (the byte at
+    address ``at``), ``load`` (the byte the instruction at ``pc`` reads through an index or a
+    pointer, ``at`` its base), ``operand`` (the patched operand byte at ``at``), ``register``
+    (register or flag ``at``) or ``stack`` (the stack item ``at`` deep); it holds the value the
+    chain uses before the instruction at ``pc``. ``uses`` holds ``value`` where the side's
+    flag depends on its value, ``address`` where on the address of a load."""
+
+    kind: str
+    at: object
+    pc: int
+    uses: frozenset
+
+
+class Need(NamedTuple):
+    """What a frontier side needs (:func:`need`): ``conditions`` ``((pc, flag, value))`` the
+    branches it takes on its chain, the side's own last; ``path`` the instructions from the
+    chain's start to the branch; ``roots`` the :class:`Root` the chain starts from, those of
+    ``value`` use first (the predicate's inputs, in order); ``mask`` per value root the bits
+    the side depends on; ``cubes`` an irredundant cube cover (:func:`cover`) of the first value
+    root's values taking the side where it is the only one (a flag's one bit); ``relation``
+    where there are more, per value of the other value roots (a tuple, in order) the first
+    one's cover."""
+
+    branch: int
+    target: int
+    conditions: tuple
+    path: tuple
+    roots: tuple
+    mask: tuple
+    cubes: tuple | None
+    relation: dict | None
+
+
+_INDIRECT = {"indx": "X", "indy": "Y"}
+
+
+def need(image, executed, edges, side, *, fetches=None):
+    """The :class:`Need` of ``side`` (a :class:`Frontier` or ``(branch, target)``) of an
+    executed branch of ``image``: from the branch back over the instructions of one
+    predecessor in ``edges``, up to a call, a return, a patched opcode or a join, the chain of
+    data and address dependences of its flag and of each branch on the way whose flag an
+    instruction of the chain sets; each value root's values evaluated through the chain by
+    the opcodes' tables, nothing run. A byte of executed code no run patches (``fetches``)
+    is a constant, as is the decimal flag where no executed instruction sets it."""
+    image = bytes(image)
+    branch, target = side[0], side[1]
+    executed, fetches = frozenset(executed), fetches or {}
+    path = _chain(image, branch, edges, fetches)
+    cond = {}
+    for k, pc in enumerate(path):
+        mn = OPCODES[image[pc]][0]
+        if mn in TAKEN:
+            nxt = path[k + 1] if k + 1 < len(path) else target
+            flag, value = TAKEN[mn]
+            cond[k] = (flag, value if nxt != (pc + 2) & 0xFFFF else 1 - value)
+    ctx = _Ctx(image, path, fetches, executed)
+    seeds = {len(path) - 1}
+    while True:
+        roots, sliced, bound = _slice(ctx, {k: cond[k][0] for k in seeds})
+        more = {
+            k for k, (flag, _) in cond.items() if k not in seeds and _setter(ctx, k, flag) in sliced
+        }
+        if not more:
+            break
+        seeds |= more
+    roots.sort(key=lambda r: (r.at in S.FLAG_INPUTS, _KINDS.index(r.kind), r.pc, str(r.at)))
+    values = [r for r in roots if "value" in r.uses]
+    roots = tuple(values) + tuple(r for r in roots if "value" not in r.uses)
+    sat = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
+    conditions = tuple((path[k], *cond[k]) for k in sorted(seeds))
+    mask = tuple(_mattering(sat, k, _size(r)) for k, r in enumerate(values))
+    cubes = relation = None
+    if len(values) <= 1:
+        cubes = cover(sat, _size(values[0]) if values else 0)
+    else:
+        rows = np.packbits(
+            np.moveaxis(sat, 0, -1).reshape(-1, sat.shape[0]), axis=1, bitorder="little"
+        )
+        each, back = np.unique(rows, axis=0, return_inverse=True)
+        covers = [_cover(int.from_bytes(r.tobytes(), "little"), _size(values[0])) for r in each]
+        keys = np.ndindex(*sat.shape[1:])
+        relation = {key: covers[i] for key, i in zip(keys, back.reshape(-1).tolist())}
+    return Need(branch, target, conditions, tuple(path), roots, mask, cubes, relation)
+
+
+_KINDS = ("cell", "load", "operand", "stack", "register")
+
+
+def _size(root):
+    """The bits of a root's value: a flag's one, a byte's eight."""
+    return 1 if root.at in S.FLAG_INPUTS else 8
+
+
+def _chain(image, branch, edges, fetches):
+    """The instructions from the start of ``branch``'s chain to it: back over the one
+    predecessor of each, up to a join, a call, a return, a patched opcode or a repeat."""
+    preds = {}
+    for p, q in edges:
+        preds.setdefault(q, set()).add(p)
+    path, seen = [branch], {branch}
+    while True:
+        ps = preds.get(path[-1], ())
+        if len(ps) != 1:
+            break
+        (p,) = ps
+        if p in seen or len(_forms(image, p, fetches)) > 1:
+            break
+        if of(*OPCODES[image[p]]).ctrl[0] in ("jsr", "rts", "rti", "brk", "jam"):
+            break
+        path.append(p)
+        seen.add(p)
+    return path[::-1]
+
+
+class _Ctx:  # pylint: disable=too-few-public-methods
+    """A chain's image, instructions, patched bytes and constants (:func:`need`)."""
+
+    def __init__(self, image, path, fetches, executed):
+        self.image, self.path, self.fetches = image, path, fetches
+        self.code = {(p + k) & 0xFFFF for p in executed for k in range(length(image[p]))}
+        self.decimal = any(("D", 1) in of(*OPCODES[image[p]]).const for p in executed)
+
+    def const(self, a):
+        """Whether the byte at ``a`` is executed code no run patches."""
+        return a in self.code and a not in self.fetches
+
+    def operand(self, pc):
+        """The instruction at ``pc``'s operand, None where a byte of it is patched."""
+        n = length(self.image[pc])
+        if n == 1 or any((pc + k) & 0xFFFF in self.fetches for k in range(1, n)):
+            return None
+        lo, hi = self.image[(pc + 1) & 0xFFFF], self.image[(pc + 2) & 0xFFFF]
+        return lo if n == 2 else lo | hi << 8
+
+
+def _setter(ctx, k, flag):
+    """The last instruction of the chain before its ``k``-th that sets ``flag``."""
+    for j in range(k - 1, -1, -1):
+        if flag in S.values(ctx.image[ctx.path[j]]).outs:
+            return j
+    return None
+
+
+def _store_at(ctx, pc):
+    """``(kind, address)`` of what the instruction at ``pc`` stores: ``push``, ``mem`` at a
+    known address, ``any`` where its address varies, None where it stores nothing."""
+    r = of(*OPCODES[ctx.image[pc]])
+    if r.stack == "push" and "S" in S.values(ctx.image[pc]).outs:
+        return "push", None
+    if not r.stores:
+        return None
+    opd = ctx.operand(pc)
+    if r.mode in ("abs", "zp") and opd is not None:
+        return "mem", opd
+    return "any", (r.mode, opd)
+
+
+def _may_hit(how, a):
+    """Whether a store of varying address ``how`` ``(mode, operand)`` may write ``a``."""
+    mode, opd = how
+    if opd is None or mode in ("indx", "indy", "ind"):
+        return True
+    if mode in ("zpx", "zpy"):
+        return a < 0x100
+    if mode in ("absx", "absy"):
+        return (a - opd) & 0xFFFF < 0x100
+    return True
+
+
+def _slice(ctx, seeds):
+    """``(roots, sliced, bound)`` of the chain's flags ``seeds`` ``{k: flag}``: the
+    :class:`Root` it starts from, the chain's indexes of the instructions computing a value
+    it uses, and per index the cell roots that hold before it."""
+    live, roots, sliced, bound = {}, {}, set(), {}
+
+    def use(loc, uses):
+        live[loc] = live.get(loc, frozenset()) | uses
+
+    def root(kind, at, pc, uses):
+        key = (kind, at, pc)
+        roots[key] = roots.get(key, frozenset()) | uses
+
+    path = ctx.path
+    for k in range(len(path) - 1, -1, -1):
+        pc = path[k]
+        if k in seeds:
+            use(seeds[k], frozenset(("value",)))
+        op = ctx.image[pc]
+        r, v = of(*OPCODES[op]), S.values(op)
+        store = _store_at(ctx, pc)
+        if store and store[0] == "any":
+            for loc in [x for x in live if x[0] == "m" and _may_hit(store[1], x[1])]:
+                uses = live.pop(loc)
+                kind = "operand" if loc[1] in ctx.fetches else "cell"
+                root(kind, loc[1], path[k + 1], uses)
+                bound.setdefault(k + 1, []).append((kind, loc[1]))
+        if r.value == "sp" or r.ctrl[0] == "rti":
+            for loc in [x for x in live if x[0] == "s"]:
+                uses = live.pop(loc)
+                root("stack", loc[1], path[k + 1], uses)
+        defs = {}
+        for o in v.outs:
+            if o == "S":
+                if store and store[0] == "push":
+                    defs[("s", 0)] = o
+                elif store and store[0] == "mem":
+                    defs[("m", store[1])] = o
+            elif o != "SP" or "SP" in live:
+                defs[o] = o
+        hits = [(loc, live.pop(loc)) for loc in list(live) if loc in defs]
+        if r.stack in ("push", "pull"):
+            step = 1 if r.stack == "push" else -1
+            moved = {}
+            for loc in list(live):
+                if loc[0] == "s":
+                    moved[("s", loc[1] - step)] = live.pop(loc)
+            live.update(moved)
+        for loc, uses in hits:
+            if "value" in uses:
+                sliced.add(k)
+            ins = v.outs[defs[loc]]
+            if ins is None:
+                root("register", loc if isinstance(loc, str) else str(loc), path[k + 1], uses)
+                continue
+            for x in ins:
+                if x == "M":
+                    _resolve(ctx, k, r, v, uses, use, root)
+                elif x == "D" and not ctx.decimal:
+                    continue
+                else:
+                    use(x, uses)
+    for loc, uses in live.items():
+        if isinstance(loc, str):
+            root("register", loc, path[0], uses)
+        elif loc[0] == "m" and not ctx.const(loc[1]):
+            root("operand" if loc[1] in ctx.fetches else "cell", loc[1], path[0], uses)
+        elif loc[0] == "s":
+            root("stack", loc[1], path[0], uses)
+    return [Root(kind, at, pc, uses) for (kind, at, pc), uses in roots.items()], sliced, bound
+
+
+def _resolve(ctx, k, r, v, uses, use, root):
+    """Make live, or a root, the data byte ``M`` the chain's ``k``-th instruction reads."""
+    pc = ctx.path[k]
+    if v.m == "stack":
+        use(("s", 0), uses)
+        return
+    if v.m == "imm":
+        if (pc + 1) & 0xFFFF in ctx.fetches:
+            use(("m", (pc + 1) & 0xFFFF), uses)
+        return
+    opd = ctx.operand(pc)
+    if r.mode in ("abs", "zp") and opd is not None:
+        if not ctx.const(opd):
+            use(("m", opd), uses)
+        return
+    address = frozenset(("address",))
+    root("load", opd, pc, uses)
+    if r.mode in INDEXED:
+        use("XY"[INDEXED[r.mode] - 1], address)
+    elif r.mode in _INDIRECT:
+        use(_INDIRECT[r.mode], address)
+        if r.mode == "indy" and opd is not None:
+            use(("m", opd), address)
+            use(("m", (opd + 1) & 0xFF), address)
+    for j in range(1, r.len):
+        if opd is None and (pc + j) & 0xFFFF in ctx.fetches:
+            use(("m", (pc + j) & 0xFFFF), address)
+
+
+def _evaluate(ctx, seeds, cond, sliced, bound, values):
+    """Whether each combination of the ``values`` roots' values takes every branch of
+    ``seeds`` its way ``cond``: a boolean array, one axis per root."""
+    sizes = [1 << _size(r) for r in values]
+    grid = np.indices(sizes, sparse=True) if sizes else []
+    axis = {(r.kind, r.at, r.pc): g for r, g in zip(values, grid)}
+    env, mem, stack = {}, {}, []
+    start = ctx.path[0] if ctx.path else None
+    for (kind, at, pc), g in axis.items():
+        if pc != start:
+            continue
+        if kind == "register":
+            env[at] = g
+        elif kind in ("cell", "operand"):
+            mem[at] = g
+    deep = [at for (kind, at, pc) in axis if kind == "stack" and pc == start]
+    if deep:
+        stack = [
+            axis[("stack", d, start)] if ("stack", d, start) in axis else 0
+            for d in range(max(deep), -1, -1)
+        ]
+    sat = np.ones(sizes, bool) if sizes else np.ones((), bool)
+    want = dict(cond)
+    for k, pc in enumerate(ctx.path):
+        for kind, a in bound.get(k, ()):
+            if (kind, a, pc) in axis:
+                mem[a] = axis[(kind, a, pc)]
+        for (kind, at, at_pc), g in axis.items():
+            if at_pc == pc and pc != start and kind == "stack":
+                stack[-1 - at] = g
+        if k in seeds:
+            flag, value = want[k]
+            sat = sat & (np.asarray(env.get(flag, 0)) == value)
+            continue
+        op = ctx.image[pc]
+        r, v = of(*OPCODES[op]), S.values(op)
+        m = _data(ctx, pc, r, v, env, mem, stack, axis)
+        if k not in sliced:
+            if r.stack == "push":
+                stack.append(0)
+            continue
+        ins = {**env, "M": m}
+        got = {}
+        for o, axes in v.outs.items():
+            if axes is None:
+                continue
+            t = S.table(op, o)
+            if t is not None:
+                got[o] = t[tuple(np.asarray(ins.get(a, 0), np.intp) for a in axes)]
+            else:
+                got[o] = S.evaluate(op, {a: ins.get(a, 0) for a in axes}, [o])[o]
+        store = _store_at(ctx, pc)
+        for o, x in got.items():
+            if o == "S":
+                if store and store[0] == "push":
+                    stack.append(x)
+                elif store and store[0] == "mem":
+                    mem[store[1]] = x
+            elif o != "SP":
+                env[o] = x
+        if r.stack == "push" and "S" not in got:
+            stack.append(0)
+    return np.broadcast_to(sat, sizes) if sizes else sat
+
+
+def _data(ctx, pc, r, v, env, mem, stack, axis):
+    """The data byte the instruction at ``pc`` reads, its pull popped from ``stack``."""
+    if v.m == "stack" or r.stack == "pull":
+        return stack.pop() if stack else 0
+    if v.m is None:
+        return 0
+    if v.m == "imm":
+        at = (pc + 1) & 0xFFFF
+        return mem.get(at, ctx.image[at])
+    opd = ctx.operand(pc)
+    if r.mode in ("abs", "zp") and opd is not None:
+        if opd in mem:
+            return mem[opd]
+        return ctx.image[opd]
+    return axis.get(("load", opd, pc), 0)
+
+
+def _mattering(sat, k, bits):
+    """The bits of axis ``k``'s value on which ``sat`` depends."""
+    out = 0
+    n = sat.shape[k]
+    for i in range(bits):
+        flip = np.arange(n) ^ (1 << i)
+        if (np.take(sat, flip, axis=k) != sat).any():
+            out |= 1 << i
+    return out
+
+
+def cover(sat, bits=8):
+    """An irredundant cover by prime cubes ``((mask, bits))`` of the values ``v`` of ``bits``
+    bits where boolean ``sat[v]``: each cube the values with ``v & mask == bits``, a value
+    one cube alone holds covered by it; ``(0, 0)`` every value, ``()`` none. Ordered by mask
+    width, mask, bits."""
+    sat = np.asarray(sat, bool).reshape(-1)
+    return _cover(ByteSet.of(sat), bits)
+
+
+@lru_cache(maxsize=1 << 12)
+def _cover(members, bits):
+    """:func:`cover` of the set ``members`` (bit ``v`` value ``v``) of ``bits``-bit values."""
+    n = 1 << bits
+    if not members:
+        return ()
+    if members == (1 << n) - 1:
+        return ((0, 0),)
+    if not members & (members - 1):
+        return ((n - 1, members.bit_length() - 1),)
+    sat = ByteSet.mask(members)[:n]
+    cube = sat.reshape((2,) * bits)
+    for i in range(bits):
+        both = np.take(cube, [0], axis=i) & np.take(cube, [1], axis=i)
+        cube = np.concatenate([cube, both], axis=i)
+    prime = cube.copy()
+    for i in range(bits):
+        free = np.broadcast_to(np.take(cube, [2], axis=i), cube.shape)
+        fixed = (np.arange(3) < 2).reshape([3 if k == i else 1 for k in range(bits)])
+        prime &= ~(free & fixed)
+    digits = np.argwhere(prime)
+    weight = 1 << np.arange(bits - 1, -1, -1)
+    masks = ((digits < 2) * weight).sum(axis=1)
+    vals = ((digits == 1) * weight).sum(axis=1)
+    primes = list(zip(masks.tolist(), vals.tolist()))
+    v = np.arange(n)
+    held = (v[None, :] & masks[:, None]) == vals[:, None]
+    cells = [ByteSet.of(row) for row in held]
+    best = _least(members, cells)
+    return tuple(sorted((primes[i] for i in best), key=lambda c: (bin(c[0]).count("1"), *c)))
+
+
+def _least(members, cells):
+    """An irredundant cover of ``members`` by ``cells`` (sets), as indexes: the cells some
+    member has alone, then the cell holding most members left, until none is left; then each
+    cell the others cover dropped."""
+    holders = {}
+    for i, c in enumerate(cells):
+        for x in ByteSet.values(c):
+            holders.setdefault(x, []).append(i)
+    chosen = sorted({hs[0] for hs in holders.values() if len(hs) == 1})
+    left = members
+    for i in chosen:
+        left &= ~cells[i]
+    while left:
+        i = max(range(len(cells)), key=lambda i: (bin(cells[i] & left).count("1"), -i))
+        chosen.append(i)
+        left &= ~cells[i]
+    for i in sorted(chosen, key=lambda i: bin(cells[i]).count("1")):
+        rest = 0
+        for j in chosen:
+            if j != i:
+                rest |= cells[j]
+        if members & ~rest == 0:
+            chosen.remove(i)
+    return chosen

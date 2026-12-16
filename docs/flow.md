@@ -142,7 +142,8 @@ The clients (all but the first in deity-informant):
 
 - **Code ranges and value flow** (`ranges`): forward over `of_lift` or `of_facts` with
   `RegState`, calls by summaries, branch edges refined (a table load's rows narrow its index),
-  orphans knowing nothing.
+  orphans knowing nothing (`analyse(code, orphans=False)`: no state, as `frontier.stored_bits`
+  uses it to count only code a path reaches).
 - **Reaching definitions** (`extents.Program`): forward `Bits` in `rpo` over the facts' graph,
   each exit reaching the entries through memory only; a second solve refines each edge where
   the first's definitions say a branch finds a register zero to a literal zero, so both are

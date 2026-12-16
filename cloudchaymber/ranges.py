@@ -929,8 +929,9 @@ def _calls(code):
     )
 
 
-def solved(code):
-    """The fixpoint (:class:`.flow.solve.Result`) of the analysis over ``code``."""
+def solved(code, orphans=True):
+    """The fixpoint (:class:`.flow.solve.Result`) of the analysis over ``code``; ``orphans``
+    whether an instruction no modelled edge reaches starts knowing nothing."""
     return solve(
         code.graph,
         RegState,
@@ -938,15 +939,15 @@ def solved(code):
         {e: top() for e in code.graph.entries},
         refine=_refine(code),
         calls=_calls(code),
-        orphans=top(None, code.unknown_d),
+        orphans=top(None, code.unknown_d) if orphans else None,
     )
 
 
-def analyse(code):
+def analyse(code, orphans=True):
     """``{pc: State}``: what holds before each instruction of :class:`Code` ``code`` on every
-    path from its entries; an instruction no modelled edge reaches knows nothing, one whose
-    edges no value takes is absent."""
-    return solved(code).IN
+    path from its entries; an instruction no modelled edge reaches knows nothing (absent where
+    not ``orphans``), one whose edges no value takes is absent."""
+    return solved(code, orphans).IN
 
 
 def index_ranges(code, IN=None):
