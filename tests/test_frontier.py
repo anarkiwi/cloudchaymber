@@ -1,6 +1,7 @@
 """The code runs have not reached and the branch sides no path takes
 (:mod:`cloudchaymber.frontier`)."""
 
+import numpy as np
 import pytest
 from asm import assemble
 from runs import recorded
@@ -551,6 +552,76 @@ arm:    INC $FE
     assert [r.at for r in got.roots] == [0xFB] and got.cubes == ((0xFF, 0xFF),)
     got, _ = _need(body.format("SED"), ("br", "arm"), (0, 0), (0, 1))
     assert [r.at for r in got.roots] == [0xFB, "D"] and got.relation[(0,)] == ((0xFF, 0xFF),)
+
+
+def _eager(relation):
+    """The relation as every key's cover from the first root's values with the others at
+    exactly that key, no bit ignored."""
+    sat = relation._sat  # pylint: disable=protected-access
+    rows = np.packbits(np.moveaxis(sat, 0, -1).reshape(-1, sat.shape[0]), axis=1, bitorder="little")
+    bits = sat.shape[0].bit_length() - 1
+    return {
+        key: F.cover(np.unpackbits(row, bitorder="little")[: sat.shape[0]].astype(bool), bits)
+        for key, row in zip(np.ndindex(*sat.shape[1:]), rows)
+    }
+
+
+#: A span test: a non-zero step, a value at or above a limit, and the value less the step
+#: still at or above it: three bytes in one relation.
+SPAN = """
+play:   LDA $FB
+        BEQ out
+        LDA $FC
+        CMP $FD
+        BCC out
+        BEQ out
+        SBC $FB
+        CMP $FD
+br:     BCS arm
+out:    RTS
+arm:    INC $FE
+        RTS
+"""
+
+#: A 16-bit sum's high byte below a limit: the carry of the low bytes relates three bytes.
+CARRY = """
+play:   LDA $FB
+        CLC
+        ADC $FD
+        STA $FB
+        LDA $FC
+        ADC #$00
+        STA $FC
+        CMP #$0F
+        BEQ out
+br:     BCC arm
+out:    RTS
+arm:    INC $FE
+        RTS
+"""
+
+
+@pytest.mark.parametrize(
+    "src,zps",
+    [(CMP, [(1, 2)]), (STACKED, [(0, 1, 0)]), (SPAN, [(1, 5, 3)]), (CARRY, [(1, 0x20, 1)])],
+)
+def test_relation_solves_each_key_as_the_eager_relation(src, zps):
+    """Each key's cover, solved when asked with the bits the side does not need ignored, is
+    the cover of exactly that key's values; and it agrees with the reference VM."""
+    got, _ = _need(src, ("br", "arm"), *zps)
+    rel = got.relation
+    assert isinstance(rel, F.Relation) and len(rel) == len(list(rel))
+    want = _eager(rel)
+    rng = __import__("random").Random(3)
+    keys = list(want) if len(want) <= 256 else rng.sample(list(want), 256)
+    assert {k: rel[k] for k in keys} == {k: want[k] for k in keys}
+    with pytest.raises(KeyError):
+        _ = rel[(256,) * len(keys[0])]
+    at = [r.at for r in got.roots if "value" in r.uses]
+    if src in (SPAN, CARRY):
+        triples = [(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(24)]
+        run = _taken(src, ("br", "arm"), at, triples)
+        assert run == {t: _cubed(rel[t[1:]], t[0]) for t in triples}
 
 
 def test_cover_is_irredundant_and_exact():
