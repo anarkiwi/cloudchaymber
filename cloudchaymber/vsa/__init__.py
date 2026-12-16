@@ -8,7 +8,7 @@ bits. :func:`step` is the reference interpreter's step (``_native.Cpu.step``) ov
 from functools import lru_cache
 
 import numpy as np
-from .isa import STATUS_BITS, bus_only, template
+from ..isa import STATUS_BITS, bus_only, template
 
 __all__ = [
     "EXEC",

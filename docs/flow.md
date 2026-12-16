@@ -21,9 +21,12 @@ bytes its value came from, in the order the P-Code sets them, and each data acce
 inputs of its address. A loaded byte is a slot `("L", k)` (the `k`-th byte its data loads
 read), a stored one `("S", k)`, an operand byte `("O", offset)`. A load's value depends only on
 the bytes it reads, a store's byte only on the value stored, and the bus-only accesses
-(`isa.bus_only`) have no data use. `semantics.instance(op, loads, stores, operands)` binds
-the slots at an instruction: the locations its accesses reached (a slot past them is none) and
-the operand bytes a store may patch, without lifting each instruction again.
+(`isa.bus_only`) have no data use. `semantics.instance(op, loads, stores, operands, *,
+addressed=False)` binds the slots at an instruction: the locations its accesses reached (a slot
+past them is none) and the operand bytes a store may patch, without lifting each instruction
+again. With `addressed` a loaded value also depends on its address's inputs (the index
+register, the pointer bytes): the flow a run's taint follows, where the explicit flow does
+not.
 
 `semantics.role(op)` reads the opcode's roles off the same run: its mnemonic, mode and length,
 the registers and flags it reads and writes, its data loads and stores (none through the stack
@@ -118,6 +121,18 @@ take elsewhere, having pushed another address, keeps its calls as edges), each c
 `maydef` the registers its body and its callees' may write (`callee_writes`, an unknown
 opcode any); so a register a routine never writes keeps each caller's values across its
 call. The code ranges are the lift's (`Graph.of_lift`).
+
+Over a 64K image without a `Graph`, `graph.successors(m, a)` gives one instruction's static
+flow (`[(kind, target)]` with `vsa`'s `EXEC`/`TAKEN`/`FALLTHRU` kinds, its jump target and a
+`JSR`'s callee), `STOPS` the opcodes that never fall through and `LEN` each opcode's length.
+`instruction_bytes(mem, starts, fetches=None)` marks every byte of the instructions at
+`starts`, each sized by every opcode the runs' `fetches` hold at it, else by the image's;
+`control_operands` the operand bytes of the transfers among them. `return_edges(mem, succ,
+calls)` routes each `RTS` reached from a callee to its callers' return sites, and
+`control_dependence(edges)` gives each node the branches it is directly control dependent on
+(by the postdominator tree). `stored_first(pc, edges, accesses, cand, patched=())` splits the
+bytes of `cand` into those every path from `pc` stores alone before any load of them, and the
+rest.
 
 ## Solving
 

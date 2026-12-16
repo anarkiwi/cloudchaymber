@@ -2,11 +2,14 @@
 checked against the mnemonic tables they replace and concrete runs of the reference
 interpreter (``_native.Cpu``)."""
 
+import random
+
 import numpy as np
 import pytest
 
 from cloudchaymber import _native, isa
 from cloudchaymber.flow import semantics
+from cloudchaymber.vm import PcodeMPU, PcodeVM
 
 #: The index-range analysis' mnemonic tables the roles replace, as they were.
 LOADS = {"LDA": "A", "LDX": "X", "LDY": "Y"}
@@ -303,3 +306,110 @@ def test_member_images_past_the_limit_or_of_no_other_values():
     assert got == {0: semantics.top("X"), 1: semantics.top("X")}
     empty = tuple(0 if i != k else 0b11 for i in range(len(v.inputs)))
     assert semantics.member_images(sbx, "X", empty, k) == {0: 0, 1: 0}
+
+
+class _Observed(PcodeVM):
+    """A VM logging the addresses its data accesses read and write."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.log = ([], [])
+
+    def _rd(self, addr, sz):
+        self.log[0].extend((addr + i) & 0xFFFF for i in range(sz))
+        return PcodeVM._rd(self, addr, sz)
+
+    def _wr(self, addr, val, sz):
+        self.log[1].extend((addr + i) & 0xFFFF for i in range(sz))
+        PcodeVM._wr(self, addr, val, sz)
+
+
+class _MPU(PcodeMPU):
+    VM = _Observed
+
+
+_REGS = ("A", "X", "Y")
+_FLAGS = {"C": 0x01, "Z": 0x02, "I": 0x04, "D": 0x08, "V": 0x40, "N": 0x80}
+_PC = 0x0400
+
+
+def _step(mem, state):
+    """Step the instruction at ``_PC``: ``(outputs, loads, stores)``."""
+    mpu = _MPU(memory=bytearray(mem), pc=_PC)
+    mpu.bus_dummies = False
+    mpu.a, mpu.x, mpu.y, mpu.p, mpu.sp = state
+    mpu.step()
+    out = {"A": mpu.a, "X": mpu.x, "Y": mpu.y, "SP": mpu.sp, "PC": mpu.pc}
+    out.update({f: int(bool(mpu.p & bit)) for f, bit in _FLAGS.items()})
+    loads, stores = mpu._vm.log
+    out.update({a: mpu.memory[a] for a in stores})
+    return out, loads, stores
+
+
+_SKIP = {"JAM", "BRK", "RTI", "RTS", "JSR", "JMP"}
+
+
+@pytest.mark.parametrize("op", [op for op, (mn, _) in isa.OPCODES.items() if mn not in _SKIP])
+def test_every_output_that_moves_lists_the_input_that_moved_it(op):
+    """Flipping a register, a flag or a loaded byte changes only the outputs that list it as
+    an input, where the accesses stay the same (``addressed``)."""
+    rng = random.Random(op)
+    for _ in range(6):
+        mem = bytearray(rng.randrange(256) for _ in range(0x10000))
+        mem[_PC] = op
+        state = [rng.randrange(256) for _ in _REGS] + [rng.randrange(256) | 0x30, 0xF0]
+        base, loads, stores = _step(mem, state)
+        deps, _ = semantics.instance(op, loads, stores, {}, addressed=True)
+        moves = []
+        for i in range(3):
+            moved = list(state)
+            moved[i] ^= 0x5A
+            moves.append((_REGS[i], mem, moved))
+        for name, bit in _FLAGS.items():
+            moved = list(state)
+            moved[3] ^= bit
+            moves.append((name, mem, moved))
+        for addr in set(loads) - set(range(_PC, _PC + isa.length(op))):
+            poked = bytearray(mem)
+            poked[addr] ^= 0x5A
+            moves.append((addr, poked, state))
+        for source, m, s in moves:
+            after, moved_loads, moved_stores = _step(m, s)
+            if (moved_loads, moved_stores) != (loads, stores):
+                continue
+            for loc, value in base.items():
+                if after.get(loc) != value:
+                    assert source in deps.get(loc, {loc}), (loc, source, deps)
+
+
+def test_instance_is_exact_on_a_few_instructions():
+    """``ADC abs,X``, ``CMP #``, ``LDA (zp),Y``, ``PHA``, ``BEQ``, ``STA (zp),Y``: addressed,
+    a loaded value depends on its index and pointer bytes; explicit, on the bytes read."""
+    got, _ = semantics.instance(0x7D, [0x1236], [], {}, addressed=True)
+    binary = {"A", "C", "X", 0x1236}
+    assert got["Z"] == binary
+    assert got["A"] == got["C"] == got["V"] == got["N"] == binary | {"D"}
+    assert semantics.instance(0x7D, [0x1236], [], {})[0]["Z"] == {"A", "C", 0x1236}
+    assert semantics.instance(0xC9, [], [], {})[0] == {r: {"A"} for r in ("C", "Z", "N")}
+    at = [0x34, 0x35, 0x2005]
+    assert semantics.instance(0xB1, at, [], {}, addressed=True)[0]["A"] == {"Y", *at}
+    assert semantics.instance(0xB1, at, [], {})[0]["A"] == {0x2005}
+    assert semantics.instance(0x48, [], [0x1FF], {})[0] == {0x1FF: {"A"}, "SP": {"SP"}}
+    assert semantics.instance(0xF0, [], [], {})[0] == {"PC": {"Z"}}
+    defs, acc = semantics.instance(0x91, [0x10, 0x11], [0x1234], {1: "op"}, addressed=True)
+    assert defs[0x1234] == {"A"}
+    assert [(s, a, i) for s, a, i, _ in acc] == [
+        (False, 0x10, {"op"}),
+        (False, 0x11, {"op"}),
+        (True, 0x1234, {"op", "Y", 0x10, 0x11}),
+    ]
+
+
+def test_instance_binds_operand_bytes_to_their_locations():
+    """An operand byte named in ``operands`` is an input where the instruction uses it: an
+    indexed load's address and an immediate's value; a store's byte is its register's."""
+    ops = {1: "lo", 2: "hi"}
+    got, _ = semantics.instance(0xB9, [0x1235], [], ops, addressed=True)
+    assert got["A"] == {"Y", "lo", "hi", 0x1235}
+    assert semantics.instance(0xA9, [], [], ops)[0]["A"] == {"lo"}
+    assert semantics.instance(0x8D, [], [0x1234], ops)[0] == {0x1234: {"A"}}
