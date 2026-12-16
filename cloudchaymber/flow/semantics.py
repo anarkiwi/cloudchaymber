@@ -82,9 +82,10 @@ class _Exec:  # pylint: disable=too-few-public-methods
 
 
 @lru_cache(maxsize=None)
-def _compile(op):
+def _compile(op, addressed=False):
     """``(outs, addrs, trees)`` of ``op``: inputs per output in P-Code order, ``[(store, slot,
-    inputs, by the stack pointer)]`` per data byte, the expression defining each output."""
+    inputs, by the stack pointer)]`` per data byte, the expression defining each output; with
+    ``addressed`` a loaded value depends on its address's inputs too."""
     t = isa.template(op)
     dummy = isa.bus_only(t.ops)
     ex = _Exec(t)
@@ -104,7 +105,9 @@ def _compile(op):
                 addrs.append((True, slot, ex.src(ins[0], (i, 0)), sp))
             continue
         load = mn == "LOAD"
-        got = frozenset().union(*(ex.src(vn, (i, j)) for j, vn in enumerate(ins) if j or not load))
+        got = frozenset().union(
+            *(ex.src(vn, (i, j)) for j, vn in enumerate(ins) if j or addressed or not load)
+        )
         if load:
             slots = [("L", nl + k) for k in range(dst[2])]
             nl += dst[2]
@@ -144,11 +147,13 @@ def deps(op):
     return outs, [(s, slot, ins) for s, slot, ins, _ in addrs]
 
 
-def instance(op, loads, stores, operands):
+def instance(op, loads, stores, operands, *, addressed=False):
     """``({output: {inputs}}, [(store, location, {inputs}, [loaded inputs])])`` of ``op`` with
     its load and store slots at ``loads`` and ``stores`` (a slot past them is none) and its
-    operand bytes ``{offset: location}``; the address's loaded inputs in slot order."""
-    outs, addrs, _ = _compile(op)
+    operand bytes ``{offset: location}``; the address's loaded inputs in slot order. A loaded
+    value depends on the bytes it reads, and with ``addressed`` on its address's inputs too
+    (the explicit flow without)."""
+    outs, addrs, _ = _compile(op, addressed)
 
     def bind(x):
         if isinstance(x, tuple):

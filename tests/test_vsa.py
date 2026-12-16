@@ -3,10 +3,13 @@ interpreter's (``_native.Cpu``), and on sets of values it holds every concrete o
 
 import random
 
+import numpy as np
 import pytest
 from runs import REGS, Exact, random_state
 
 from cloudchaymber import _native, isa, vsa
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
 
 PC = 0x1234
 OPS = [op for op in range(256) if isa.template(op).ctrl[0] != "jam"]
@@ -94,3 +97,95 @@ def test_value_sets_convert_and_rotate():
         0x102,
     ]
     assert vsa.bits(0).size == 0 and vsa.TOP8 == vsa.from_values(range(256))
+
+
+class _Concrete:
+    """``vsa.step`` memory over a concrete bytearray (singleton sets only)."""
+
+    def __init__(self, mem):
+        self.m = mem
+
+    def byte(self, a):
+        return 1 << self.m[a]
+
+    def word(self, lo, hi):
+        return 1 << (self.m[lo] | self.m[hi] << 8)
+
+    def load(self, addrs):
+        assert vsa.is_single(addrs)
+        return 1 << self.m[addrs.bit_length() - 1]
+
+    def store(self, addrs, vals):
+        assert vsa.is_single(addrs) and vsa.is_single(vals)
+        self.m[addrs.bit_length() - 1] = vals.bit_length() - 1
+
+
+@pytest.mark.parametrize("op", range(256))
+def test_a_step_of_singletons_matches_the_vm_and_its_flag_origins(op):
+    rng = np.random.default_rng(op)
+    for _ in range(24):
+        mem = bytearray(rng.integers(0, 256, 0x10000, dtype=np.uint8).tobytes())
+        pc = int(rng.integers(0, 0x10000))
+        mem[pc] = op
+        reg = [0] * 16
+        reg[:4] = rng.integers(0, 256, 4).tolist()
+        for i in (8, 9, 10, 11, 13, 14):
+            reg[i] = int(rng.integers(0, 2))
+        vm = PcodeVM(mem)
+        vm.reg = list(reg)
+        try:
+            nxt = vm.step(pc, {}, lift)
+        except RuntimeError:
+            nxt = None
+        cm = _Concrete(bytearray(mem))
+        origins = {}
+        out = vsa.step(op, pc, [1 << r for r in reg], cm, origins)
+        if nxt is None:
+            assert not out
+            continue
+        for f, (r, m0, m1) in origins.items():
+            assert (m1 if vm.reg[f] else m0) == 1 << vm.reg[r] and not m0 & m1
+        assert len(out) == 1
+        _, targets, regs = out[0]
+        assert targets == 1 << nxt
+        assert regs == [1 << r for r in vm.reg]
+        assert cm.m == vm.mem
+
+
+def test_set_ops():
+    ten = vsa.from_values(range(10))
+    assert vsa.apply("INT_ADD", 1, [1, 1], [ten, 1 << 250]).bit_count() == 10
+    assert vsa.bits(vsa.apply("INT_ADD", 1, [1, 1], [ten, 1 << 250])).tolist()[:6] == [
+        0,
+        1,
+        2,
+        3,
+        250,
+        251,
+    ]
+    assert vsa.apply("INT_LESS", 1, [1, 1], [ten, 1 << 5]) == 3
+    assert vsa.apply("INT_SUB", 1, [1, 1], [1 << 3, ten]) == vsa.from_values(
+        [(3 - v) & 0xFF for v in range(10)]
+    )
+    assert vsa.rot(1 << 255, 1) == 1 and vsa.rot(1, 1, 2) == 2
+    assert vsa.word(0b110, 0b11) == vsa.from_values([1, 2, 257, 258], 2)
+    with pytest.raises(NotImplementedError):
+        vsa.apply("INT_MULT", 1, [1, 1], [1, 1])
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_apply_matches_elementwise(width):
+    rng = np.random.default_rng(width)
+    n = 1 << (8 * width)
+    ops = ["INT_ADD", "INT_SUB", "INT_AND", "INT_OR", "INT_XOR", "INT_EQUAL", "INT_NOTEQUAL"]
+    ops += ["INT_LESS", "INT_LESSEQUAL", "INT_CARRY"]
+    for _ in range(40):
+        a, b = (rng.choice(n, int(rng.integers(1, 40)), replace=False) for _ in range(2))
+        for mn in ops:
+            cmp = mn in vsa._COMPARE
+            want = {int(vsa._concrete(mn, int(x), int(y), n - 1, n - 1)) for x in a for y in b}
+            masks = [vsa.from_values(a, width), vsa.from_values(b, width)]
+            got = vsa.apply(mn, 1 if cmp else width, [width, width], masks)
+            assert got == vsa.from_values(want, 1 if cmp else width), mn
+    full = vsa.from_values(np.arange(n), width)
+    assert vsa.apply("INT_ADD", width, [width] * 2, [full, 0b110]) == full

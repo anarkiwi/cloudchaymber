@@ -1,0 +1,375 @@
+"""Static self-modification and computed-transfer targets by value sets
+(:mod:`cloudchaymber.vsa.smc`, :mod:`cloudchaymber.vsa.resolve`)."""
+
+import numpy as np
+import pytest
+from asm import assemble
+
+from cloudchaymber.flow.graph import LEN, successors
+from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits, from_values
+from cloudchaymber.vsa.resolve import Tables, _View, split_table
+from cloudchaymber.vsa.smc import RETURN, Writer, analyze
+
+ORG = 0x0800
+
+
+def _image(lines, org=ORG, **pokes):
+    """``(mem, labels)``: ``lines`` assembled at ``org`` into a ``uint8`` address space, each
+    ``_XXXX=v`` of ``pokes`` set."""
+    img, labels = assemble("\n".join(lines), org)
+    mem = np.frombuffer(bytes(img), np.uint8).copy()
+    for k, v in pokes.items():
+        mem[int(k[1:], 16)] = v
+    return mem, labels
+
+
+def test_jmp_operand_toggle():
+    mem, _ = _image(
+        [
+            "CMP #$00",
+            "BEQ $080B",
+            "LDA #$20",
+            "STA $0811",
+            "BNE $0810",
+            "LDA #$28",
+            "STA $0811",
+            "JMP $0830",
+        ]
+    )
+    mem[0x0820] = mem[0x0828] = 0x60
+    smc = analyze(mem, [ORG])
+    assert {b for a, b in smc.edges if a == 0x0810} == {0x0820, 0x0828}
+    cell = smc.cells[0x0811]
+    assert cell.writers == {0x0806: True, 0x080D: True} and not cell.data_dependent
+    assert cell.classes == {"ctrl"} and cell.values == {0x30, 0x20, 0x28}
+    assert cell.insns == {(0x0810, 0x4C)} and 0x0812 not in smc.cells
+    assert smc.writers[0x0806] == Writer(frozenset({0x0811}), frozenset({0x20}))
+    assert smc.branches[0x0802] == TAKEN | FALLTHRU and smc.branches[0x0809] == TAKEN
+    assert not smc.unresolved_transfers and not smc.unresolved_stores
+
+
+def test_bit_jmp_opcode_toggle():
+    mem, _ = _image(
+        [
+            "AND #$01",
+            "BEQ $080B",
+            "LDA #$4C",
+            "STA $0810",
+            "BNE $0810",
+            "LDA #$2C",
+            "STA $0810",
+            "JMP $0811",
+            "RTS",
+        ]
+    )
+    smc = analyze(mem, [ORG])
+    assert smc.starts[0x0810] == {0x2C, 0x4C} and smc.starts[0x0811] == {0x11}
+    cell = smc.cells[0x0810]
+    assert cell.classes == {"var"} and cell.values == {0x2C, 0x4C}
+    assert cell.writers == {0x0806: True, 0x080D: True} and not cell.data_dependent
+    assert {(0x0810, 0x0813), (0x0810, 0x0811), (0x0811, 0x0813), (0x0813, RETURN)} <= smc.edges
+    assert not smc.unresolved_opcodes
+
+
+def test_inc_immediate_counter():
+    mem, _ = _image(["INC $0804", "LDA #$00", "RTS"])
+    smc = analyze(mem, [ORG])
+    cell = smc.cells[0x0804]
+    assert cell.classes == {"imm"} and cell.values == set(range(256)) and cell.data_dependent
+    assert cell.writers == {ORG: True}
+    assert smc.regs[0x0805]["a"] == set(range(256))
+    assert smc.regs[0x0805]["z"] == {0, 1}
+
+
+def test_data_dependent_code_not_followed():
+    mem, _ = _image(["STA $0807", "STA $0808", "JMP $0900"])
+    smc = analyze(mem, [ORG])
+    assert smc.unresolved_transfers[0x0806] == set(range(0x10000))
+    assert not any(a == 0x0806 for a, _ in smc.edges)
+    mem, _ = _image(["STA $0803", "NOP"])
+    smc = analyze(mem, [ORG])
+    assert smc.unresolved_opcodes[0x0803] == set(range(256))
+    assert 0x0804 not in smc.starts and smc.cells[0x0803].data_dependent
+
+
+def test_indexed_load_reads_overlay():
+    mem, _ = _image(["LDA #$07", "STA $0901", "LDY $0900,X", "RTS"])
+    mem[0x0902] = 9
+    smc = analyze(mem, {ORG: {"x": {0, 1, 2}}}, progress=True)
+    assert smc.regs[0x0808]["y"] == {0, 7, 9}
+
+
+def test_unknown_pointer_store_unresolved():
+    mem, _ = _image(["STA $FB", "STX $FC", "STA ($FB),Y", "RTS"])
+    smc = analyze(mem, [ORG])
+    assert smc.unresolved_stores == [0x0804]
+    assert 0x0804 not in smc.writers and not smc.cells
+    mem, _ = _image(["STA $FB", "STX $FC", "JMP ($00FB)"])
+    smc = analyze(mem, [ORG])
+    assert smc.unresolved_transfers[0x0804] == set(range(0x10000))
+
+
+def test_singleton_flag_branch():
+    mem, _ = _image(["CLC", "BCC $0805", "SEC", "BCC $0805", "RTS"])
+    smc = analyze(mem, {ORG: {"a": {1}, "x": {2}, "y": {3}}})
+    assert smc.branches == {0x0801: TAKEN}
+    assert 0x0803 not in smc.starts and (0x0801, 0x0805) in smc.edges
+    mem, _ = _image(["SEC", "BCC $0805", "NOP", "NOP", "RTS"])
+    assert analyze(mem, [ORG]).branches == {0x0801: FALLTHRU}
+
+
+def test_brk_rti_and_indirect():
+    mem, _ = _image(["BRK", "NOP", "JMP ($0900)"], _FFFE=0x00, _FFFF=0x0A)
+    mem[0x0A00] = 0x40
+    mem[0x0900:0x0902] = [0x10, 0x08]
+    mem[0x0810] = 0x60
+    smc = analyze(mem, [ORG])
+    assert {(ORG, 0x0A00), (0x0A00, 0x0802), (0x0802, 0x0810), (0x0810, RETURN)} <= smc.edges
+    assert smc.writers[ORG].targets == {0x01FD, 0x01FC, 0x01FB}
+    irq, _ = _image(["INC $10", "RTI"])
+    smc = analyze(irq, {ORG: {"irq": True}})
+    assert (0x0802, RETURN) in smc.edges and smc.regs[ORG]["i"] == {1}
+
+
+def test_return_dispatch_unresolved_and_seeded():
+    """A dispatch through pushed bytes is unresolved; an executed address the runs give is
+    entered in an unknown context, and a transfer they took with its source's state."""
+    mem, _ = _image(["LDA #$08", "PHA", "LDA #$0F", "PHA", "RTS", "JSR $0820", "RTS"])
+    mem[0x0810] = 0x60
+    mem[0x0820:0x0823] = [0x48, 0x68, 0x60]
+    smc = analyze(mem, [ORG, 0x0807])
+    assert smc.unresolved_transfers == {0x0806: {0x0810}}
+    assert 0x0810 not in smc.starts
+    assert {(0x0822, 0x080A), (0x080A, RETURN)} <= smc.edges
+    executed = np.zeros(0x10000, bool)
+    executed[0x0810] = True
+    smc = analyze(mem, [ORG], executed=executed)
+    assert 0x0810 in smc.starts and 0x0810 in smc.unresolved_transfers
+    assert smc.regs[0x0810]["a"] == set(range(256)) and len(smc.regs[0x0810]["sp"]) == 256
+    smc = analyze(mem, [ORG], edges={(0x0806, 0x0810)}, executed=executed)
+    assert smc.regs[0x0810]["a"] == {0x0F} and smc.regs[0x0810]["sp"] == {0xFD}
+    assert (0x0810, RETURN) in smc.edges and smc.unresolved_transfers == {0x0806: {0x0810}}
+
+
+def test_observed_transfers_iterate():
+    push = ["LDA #$08", "PHA", "LDA #$%02X", "PHA", "RTS"]
+    mem, _ = _image(["LDX #$02"] + [st.replace("%02X", "0F") for st in push])
+    second, _ = _image(["INX"] + [st.replace("%02X", "1F") for st in push], org=0x0810)
+    third, _ = _image(["STA $0900,X", "RTS"], org=0x0820)
+    mem |= second | third
+    smc = analyze(mem, [ORG], edges={(0x0808, 0x0810), (0x0817, 0x0820)})
+    assert smc.writers[0x0820].targets == {0x0903} and smc.regs[0x0820]["sp"] == {0xFD}
+    assert (0x0823, RETURN) in smc.edges
+    assert smc.unresolved_transfers == {0x0808: {0x0810}, 0x0817: {0x0820}}
+
+
+def test_branch_refines_origin_register():
+    mem, _ = _image(["LDX #$00", "INX", "CPX #$03", "BNE $0802", "LDY #$02", "DEY", "BPL $0809"])
+    mem[0x080C] = 0x60
+    smc = analyze(mem, [ORG])
+    assert smc.regs[0x0802]["x"] == {0, 1, 2} and smc.regs[0x0807]["x"] == {3}
+    assert smc.regs[0x0809]["y"] == {0, 1, 2} and smc.regs[0x080C]["y"] == {0xFF}
+    mem, _ = _image(["LDX #$00", "INX", "CPX #$03", "STA $10", "BNE $0802", "RTS"])
+    assert analyze(mem, [ORG]).regs[0x0802]["x"] == {0, 1, 2}
+    mem, _ = _image(["LDX #$00", "INX", "CPX #$03", "TXA", "BNE $0802", "RTS"])
+    assert analyze(mem, [ORG]).regs[0x0802]["x"] == set(range(256))
+
+
+def test_flag_origin_needs_scalar_operands():
+    mem, _ = _image(["STA $10", "LDX #$00", "INX", "CPX $10", "BNE $0804", "RTS"])
+    assert analyze(mem, [ORG]).regs[0x0804]["x"] == set(range(256))
+    mem, _ = _image(["LDX #$00", "INX", "CPX $10", "BNE $0802", "RTS"], _0010=2)
+    assert analyze(mem, [ORG]).regs[0x0802]["x"] == {0, 1}
+
+
+def test_return_to_matching_call_site():
+    mem, _ = _image(["LDX #$01", "JSR $0820", "STX $10", "LDX #$02", "JSR $0820", "STX $11", "RTS"])
+    mem[0x0820] = 0x60
+    smc = analyze(mem, [ORG])
+    assert smc.regs[0x0805]["x"] == {1} and smc.regs[0x080C]["x"] == {2}
+    assert smc.writers[0x0805].values == {1} and smc.regs[0x0820]["x"] == {1, 2}
+
+
+def test_jsr_push_overwrites_stack_code():
+    mem, lb = _image(["LDX #$81", "TXS", "jsr:", "JSR $0900", "JMP $0180"])
+    mem[0x0900] = 0x60
+    mem[0x0182:0x0185] = [0x4C, 0x85, 0x01]
+    mem[0x0185:0x0188] = [0x4C, 0x85, 0x01]
+    smc = analyze(mem, [ORG])
+    jsr = lb["jsr"]
+    assert smc.writers[jsr] == Writer(frozenset({0x0180, 0x0181}), frozenset({0x05, 0x08}))
+    assert smc.starts[0x0180] == {0x05} and smc.cells[0x0180].writers == {jsr: False}
+
+
+def _blocks(blocks, **pokes):
+    """``(mem, labels)``: each ``{org: lines}`` block assembled at its org, ``pokes`` as
+    :func:`_image`'s."""
+    mem, labels = np.zeros(0x10000, np.uint8), {}
+    for org, lines in blocks.items():
+        got, lab = _image(lines, org)
+        mem |= got
+        labels.update(lab)
+    for k, v in pokes.items():
+        mem[int(k[1:], 16)] = v
+    return mem, labels
+
+
+def _install(vec, target, tail):
+    """Lines storing ``target`` into the vector at ``vec``, then ``tail``."""
+    lo, hi = target & 0xFF, target >> 8
+    return [f"LDA #${lo:02X}", f"STA ${vec:04X}", f"LDA #${hi:02X}", f"STA ${vec + 1:04X}", *tail]
+
+
+def test_a_raster_chain_of_handlers_installing_each_other():
+    mem, lb = _blocks(
+        {
+            0x0800: ["init: SEI", *_install(0xFFFE, 0x0900, ["CLI", "loop: JMP loop"])],
+            0x0900: ["h1: LDA #$00", *_install(0xFFFE, 0x0A00, ["RTI"])[1:]],
+            0x0A00: ["h2: LDA #$00", *_install(0xFFFE, 0x0B00, ["RTI"])[1:]],
+            0x0B00: ["h3: LDA #$00", *_install(0xFFFE, 0x0900, ["RTI"])[1:]],
+        }
+    )
+    smc = analyze(mem, [lb["init"]])
+    h = [lb["h1"], lb["h2"], lb["h3"]]
+    assert smc.handlers == dict.fromkeys(h, {0xFFFE})
+    assert smc.chain == {(lb["init"], 0xFFFE, h[0])} | {
+        (h[i], 0xFFFE, h[(i + 1) % 3]) for i in range(3)
+    }
+    assert not smc.hazards and not smc.unresolved_transfers
+    assert smc.regs[h[0]]["i"] == {1} and (h[0] + 10, RETURN) in smc.edges
+    cell = smc.cells[0xFFFE]
+    assert cell.classes == {"ctrl"} and not cell.insns and not cell.variants
+    assert set(cell.writers) == {lb["init"] + 3} | {x + 2 for x in h}
+    assert smc.writers[0xFFFE].targets == {0x01FE, 0x01FF, 0x0100}
+
+
+@pytest.mark.parametrize(
+    "pre, mid, post, torn",
+    [
+        (["CLI"], [], [], True),
+        ([], [], [], True),
+        (["SEI"], ["CLI"], [], True),
+        (["SEI"], [], ["CLI"], False),
+    ],
+)
+def test_a_vector_written_with_interrupts_enabled_between_its_bytes_is_torn(pre, mid, post, torn):
+    body = ["LDA #$00", "w1: STA $FFFE", *mid, "LDA #$09", "w2: STA $FFFF"]
+    mem, lb = _blocks(
+        {
+            0x0800: ["init: NOP", *pre, *body, *post, "loop: JMP loop"],
+            0x0900: ["h: RTI"],
+            0x0A00: ["old: RTI"],
+        },
+        _FFFF=0x0A,
+    )
+    smc = analyze(mem, [lb["init"]])
+    assert smc.hazards == ([(lb["w1"], 0xFFFE, lb["w2"])] if torn else [])
+    half = {(lb["init"], 0xFFFE, lb["old"])} if torn else set()
+    assert smc.chain == {(lb["init"], 0xFFFE, lb["h"])} | half
+
+
+def test_a_single_byte_update_with_interrupts_enabled():
+    mem, lb = _blocks({0x0800: ["init: CLI", "LDA #$10", "w1: STA $FFFE", "loop: JMP loop"]})
+    mem[0xFFFF] = 0x09
+    smc = analyze(mem, [lb["init"]])
+    assert smc.hazards == [(lb["w1"], 0xFFFE, None)] and smc.handlers[0x0910] == {0xFFFE}
+
+
+def test_a_data_dependent_vector_is_unresolved():
+    mem, lb = _blocks({0x0800: ["init: SEI", "LDA $10,X", "w1: STA $FFFE", "RTS"]}, _0011=1)
+    smc = analyze(mem, [lb["init"]])
+    assert not smc.handlers and smc.cells[0xFFFE].data_dependent
+    assert smc.unresolved_transfers == {lb["w1"]: {0x0000, 0x0001}}
+
+
+def test_interrupts_the_runs_took_are_entered():
+    mem, lb = _blocks({0x0800: ["init: RTS"], 0x0900: ["h: INC $10", "RTI"]})
+    assert not analyze(mem, [lb["init"]]).handlers
+    smc = analyze(mem, [lb["init"]], interrupts={(0xFFFE, lb["h"])})
+    assert smc.regs[lb["h"]]["i"] == {1} and (lb["h"] + 2, RETURN) in smc.edges
+
+
+def _decode(m, entries):
+    """``(succ, owned)``: the static successors of the code decoded from ``entries`` and its
+    bytes."""
+    succ, owned, todo = {}, np.zeros(0x10000, bool), list(entries)
+    while todo:
+        a = todo.pop()
+        if a in succ:
+            continue
+        succ[a] = successors(m, a)[0]
+        owned[(a + np.arange(LEN[m[a]])) & 0xFFFF] = True
+        todo += [t for _, t in succ[a]]
+    return succ, owned
+
+
+def _resolve(lines, tables):
+    """``(targets, cells, labels)`` of each computed transfer of ``lines`` (at ``ORG``) whose
+    ``tables`` ``{label: [label, ...]}`` hold the low then high bytes of words."""
+    src = list(lines)
+    for name, words in tables.items():
+        src.append(f"{name}: .byte " + ",".join(["0"] * len(words)))
+    mem, labels = _image(src)
+    for name, words in tables.items():
+        for k, w in enumerate(words):
+            mem[labels[name] + k] = w(labels)
+    succ, owned = _decode(mem, [ORG])
+    image = np.zeros(0x10000, bool)
+    image[ORG : max(labels.values()) + 16] = True
+    t = Tables(mem, succ, owned, image, {ORG}, set())
+    out = {pc: t.targets(t.plan(pc)) for pc in t.transfers()}
+    return out, labels
+
+
+HANDLERS = ["h0: INX", "RTS", "h1: INY", "RTS", "h2: DEX", "RTS"]
+
+
+def test_a_jump_through_a_split_table_bounded_by_a_compare_takes_each_entry():
+    lines = ["LDA $10", "CMP #3", "BCS out", "TAX", "LDA lo,X", "STA $20", "LDA hi,X"]
+    lines += ["STA $21", "jmp: JMP ($0020)", "out: RTS", *HANDLERS]
+    lo = [lambda lab, h=h: lab[h] & 0xFF for h in ("h0", "h1", "h2")]
+    hi = [lambda lab, h=h: lab[h] >> 8 for h in ("h0", "h1", "h2")]
+    got, labels = _resolve(lines, {"lo": lo, "hi": hi})
+    targets, cells = got[labels["jmp"]]
+    assert targets == [labels["h0"], labels["h1"], labels["h2"]]
+    assert set(cells) == {labels["lo"] + k for k in range(3)} | {labels["hi"] + k for k in range(3)}
+
+
+def test_a_return_dispatch_through_a_word_table_takes_each_entry():
+    lines = ["LDA $10", "AND #1", "ASL A", "TAY", "LDA tbl+1,Y", "PHA", "LDA tbl,Y", "PHA"]
+    lines += ["rts: RTS", *HANDLERS]
+    words = []
+    for h in ("h0", "h1"):
+        words += [lambda lab, h=h: (lab[h] - 1) & 0xFF, lambda lab, h=h: (lab[h] - 1) >> 8]
+    got, labels = _resolve(lines, {"tbl": words})
+    assert got[labels["rts"]][0] == [labels["h0"], labels["h1"]]
+
+
+def test_a_written_table_resolves_nothing():
+    lines = ["LDA $10", "AND #1", "TAX", "LDA $11", "STA lo,X", "LDA lo,X", "STA $20"]
+    lines += ["LDA hi,X", "STA $21", "jmp: JMP ($0020)", *HANDLERS]
+    lo = [lambda lab, h=h: lab[h] & 0xFF for h in ("h0", "h1")]
+    hi = [lambda lab, h=h: lab[h] >> 8 for h in ("h0", "h1")]
+    got, labels = _resolve(lines, {"lo": lo, "hi": hi})
+    assert got[labels["jmp"]] == ([], [])
+
+
+def test_split_table_words_cells_and_wrap():
+    m = np.zeros(0x10000, np.uint8)
+    m[[0xFFFF, 0x0001, 0x0003]] = [0x10, 0x11, 0x12]
+    m[[0x2000, 0x2002, 0x2004]] = [0xA0, 0xA1, 0xA2]
+    words, cells = split_table(m, 0xFFFF, 0x2000, 3, 2)
+    assert words.tolist() == [0xA010, 0xA111, 0xA212]
+    assert sorted(cells.tolist()) == [1, 3, 0x2000, 0x2002, 0x2004, 0xFFFF]
+    words, cells = split_table(m, 0xFFFF, None, 2, 2, high=0x40)
+    assert words.tolist() == [0x4010, 0x4011] and sorted(cells.tolist()) == [1, 0xFFFF]
+
+
+def test_view_load_unions_overlay_and_constants():
+    const = np.zeros(0x10000, bool)
+    const[0x10:0x12] = True
+    m = np.zeros(0x10000, np.uint8)
+    m[0x10], m[0x11] = 5, 6
+    view = _View(const, m, {0x12: 1 << 7})
+    assert bits(view.load(from_values([0x10, 0x11, 0x12], 2))).tolist() == [5, 6, 7]
+    assert view.load(from_values([0x10, 0x13], 2)) == TOP8

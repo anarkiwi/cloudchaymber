@@ -9,13 +9,41 @@ from __future__ import annotations
 import collections
 from functools import cached_property
 
+import networkx as nx
+import numpy as np
+
 from .. import isa
+from ..vsa import EXEC, FALLTHRU, TAKEN
 
 from .semantics import of, role
 
 RETURNS = ("rts", "rti")
 
-__all__ = ["Graph", "UnionFind", "branch_target", "callee_writes", "operand"]
+__all__ = [
+    "LEN",
+    "STOPS",
+    "Graph",
+    "UnionFind",
+    "branch_target",
+    "callee_writes",
+    "control_dependence",
+    "control_operands",
+    "instruction_bytes",
+    "is_jump",
+    "operand",
+    "return_edges",
+    "stored_first",
+    "successors",
+]
+
+#: Each opcode's length.
+LEN = np.array([isa.length(op) for op in range(256)], np.int64)
+_JAM = frozenset(op for op, (mn, _) in isa.OPCODES.items() if mn == "JAM")
+_EXIT = frozenset((0x00, 0x40, 0x60, 0x6C)) | _JAM
+_JMP, _JSR, _RTS = 0x4C, 0x20, 0x60
+#: Opcodes after which control never reaches the next instruction: the exits and ``JMP``.
+STOPS = _EXIT | {_JMP}
+_CONTROL = np.array([isa.is_branch(op) or op in (_JMP, _JSR, 0x6C) for op in range(256)])
 
 
 def branch_target(pc, opd):
@@ -369,3 +397,147 @@ class UnionFind:
             r, d = self.find(v)
             out[r][v] = d
         return dict(out)
+
+
+def successors(m, a):
+    """``([(kind, target)], jump_target, callee)`` static flow of the instruction at ``a`` of
+    the 64K image ``m``, kinds those of :func:`.vsa.step`: a branch goes to its ``FALLTHRU``
+    and ``TAKEN`` targets, ``JMP abs`` to its target, ``JSR`` and the others to the next
+    instruction (``JSR`` naming its callee); an exit has none."""
+    op = int(m[a])
+    nxt = (a + int(LEN[op])) & 0xFFFF
+    lo = int(m[(a + 1) & 0xFFFF])
+    word = lo | int(m[(a + 2) & 0xFFFF]) << 8
+    if isa.is_branch(op):
+        t = (nxt + isa.s8(lo)) & 0xFFFF
+        return [(FALLTHRU, nxt), (TAKEN, t)], t, None
+    if op == _JMP:
+        return [(EXEC, word)], word, None
+    if op in _EXIT:
+        return [], None, None
+    return [(EXEC, nxt)], None, word if op == _JSR else None
+
+
+def is_jump(kind, jump):
+    """Whether successor ``kind`` of an instruction with ``jump`` target (:func:`successors`)
+    transfers control (a taken branch or ``JMP``) rather than falling through."""
+    return kind == TAKEN or (kind == EXEC and jump is not None)
+
+
+def _bytes(mem):
+    """``mem`` (an array, sequence or buffer of 65536 bytes) as an array."""
+    if isinstance(mem, (np.ndarray, list, tuple)):
+        return np.asarray(mem)
+    return np.frombuffer(mem, np.uint8)
+
+
+def _cover(m, pcs, first):
+    """bool [65536]: bytes ``first`` onward of the instructions at ``pcs``, wrapping."""
+    n = LEN[m[pcs]]
+    out = np.zeros(0x10000, bool)
+    for i in range(first, 3):
+        out[(pcs + i)[n > i] & 0xFFFF] = True
+    return out
+
+
+def instruction_bytes(mem, starts, fetches=None):
+    """bool [65536]: every byte of the instructions starting where the bool mask ``starts``
+    is set, wrapping at ``$FFFF``; ``mem`` an array, sequence or buffer of 65536 bytes. An
+    instruction is sized by each opcode ``fetches`` (``{address: values}``, the bytes runs
+    fetched) holds at its start, else by the opcode ``mem`` holds."""
+    m = _bytes(mem)
+    pcs = np.flatnonzero(starts)
+    fetched = [p for p in pcs.tolist() if (fetches or {}).get(p)]
+    if not fetched:
+        return _cover(m, pcs, 0)
+    out = _cover(m, np.setdiff1d(pcs, fetched), 0)
+    for p in fetched:
+        for op in set(fetches[p]):
+            out[(p + np.arange(LEN[op])) & 0xFFFF] = True
+    return out
+
+
+def control_operands(mem, starts):
+    """bool [65536]: the operand bytes of the branch, ``JMP`` and ``JSR`` instructions
+    starting where ``starts`` is set, wrapping at ``$FFFF`` (``mem`` as
+    :func:`instruction_bytes`)."""
+    m = _bytes(mem)
+    pcs = np.flatnonzero(starts)
+    return _cover(m, pcs[_CONTROL[m[pcs]]], 1)
+
+
+def return_edges(mem, succ, calls):
+    """``{rts: {return sites}}``: each ``RTS`` reached from a callee entry of ``calls``
+    (``{entry: {return sites}}``) along ``succ`` (``{pc: [successor pcs]}``) without
+    entering a nested ``JSR`` (which continues at its own return site) returns to the
+    entry's sites."""
+    rets = collections.defaultdict(set)
+    for entry, sites in calls.items():
+        stack, own = [entry], set()
+        while stack:
+            p = stack.pop()
+            if p in own or p not in succ:
+                continue
+            own.add(p)
+            op = int(mem[p])
+            if op == _RTS:
+                rets[p] |= sites
+            elif op == _JSR:
+                stack.append((p + 3) & 0xFFFF)
+            else:
+                stack.extend(succ[p])
+    return dict(rets)
+
+
+def control_dependence(edges, exit_=-1):
+    """``{node: {branch}}``: the nodes with two or more successors in the graph of ``edges``
+    (``(src, dst)`` pairs) each node is directly control dependent on, by the postdominator
+    tree with the virtual exit ``exit_`` after every node without successors."""
+    g = nx.DiGraph()
+    g.add_edges_from(edges)
+    rg = g.reverse(copy=True)
+    rg.add_edges_from((exit_, n) for n in g if g.out_degree(n) == 0)
+    ipdom = nx.immediate_dominators(rg, exit_)
+    cd = collections.defaultdict(set)
+    for b in g:
+        if g.out_degree(b) < 2:
+            continue
+        for s in g.successors(b):
+            p = s
+            while p not in (ipdom.get(b), exit_, None):
+                cd[p].add(b)
+                p = ipdom.get(p)
+    return dict(cd)
+
+
+def stored_first(pc, edges, accesses, cand, patched=()):
+    """``(dead, live)`` ascending of the bytes of bool ``cand``: those no path of ``edges``
+    (``(pc, next)``) from entry ``pc`` brings to a load of them but through an instruction
+    that stores that byte and no other without loading it, and the rest; ``accesses``
+    ``{(pc, store): addresses}`` each instruction's loads and stores. A call's path is a path
+    of those edges, so no call loads a ``dead`` byte before storing it; a ``live`` one is not
+    shown to be. An instruction whose opcode is among the addresses ``patched`` (bool
+    [65536]) is not taken to store: it may not be the same instruction each time it runs."""
+    succ, sole, loads = {}, {}, {}
+    for a, b in edges:
+        succ.setdefault(a, []).append(b)
+    for (q, store), at in accesses.items():
+        if store and len(at) == 1 and not (len(patched) and patched[q]):
+            sole.setdefault(next(iter(at)), set()).add(q)
+        if not store:
+            for a in at:
+                loads.setdefault(a, set()).add(q)
+    dead = []
+    for b in np.flatnonzero(cand).tolist():
+        at = loads.get(b, set())
+        shut = sole.get(b, set()) - at
+        seen, todo = {pc}, [pc]
+        while todo and not seen & at:
+            q = todo.pop()
+            if q not in shut:
+                new = [n for n in succ.get(q, ()) if n not in seen]
+                seen.update(new)
+                todo += new
+        if not seen & at:
+            dead.append(b)
+    return dead, sorted(set(np.flatnonzero(cand).tolist()) - set(dead))
