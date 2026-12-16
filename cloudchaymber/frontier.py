@@ -124,20 +124,46 @@ def _code(image, executed, edges, entries, stored, volatile, fetches, states, he
     sides = frontier(image, executed, edges, fetches)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
-    jumps = _transfers(image, starts, edges, stored, fetches)
+    var = _variable(image, states, stored, fetches, starts - set(executed), only=code)
+    jumps = _transfers(image, starts, edges, var, fetches)
     sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
-    graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
+    graph, _ = Graph.of_lift(image, starts, code - var, jumps, sets, [], entries)
     graph.maydef = callee_writes(graph)
-    data = {**(held or {}), **unstored(image, states, stored, volatile, only=code | set(fixed))}
+    data = {
+        **(held or {}),
+        **unstored(image, states, var, volatile, only=(code - var) | set(fixed)),
+    }
     memory = oracles.CodeOnly({}, volatile, data)
     for pc, at in (reads or {}).items():
         if pc in starts and at and all(a in data for a in at):
             memory.values[pc] = _union(data, at)
     for pc in starts:
         at = (pc + 1) & 0xFFFF
-        if at in stored and at in data and any(m == "imm" for _, m, _ in graph.forms[pc]):
+        if at in var and at in data and any(m == "imm" for _, m, _ in graph.forms[pc]):
             memory.values[pc] = data[at]
     return sides, starts, Code(graph, memory)
+
+
+def _variable(image, states, stored, fetches, todo, *, only):
+    """The bytes of ``only`` (code) that vary: those ``stored`` (the runs may write them), those
+    the runs fetched patched (``fetches``), those whose value differs between ``image`` and the
+    other start states ``states``, and those a store of the unrun instructions ``todo`` may
+    write at its operand's address, through an index any of the 256 bytes from it."""
+    out = set(stored) | {a for a, v in (fetches or {}).items() if v}
+    if states:
+        at = np.asarray(sorted(only), np.intp)
+        mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8)[at] for m in (image, *states)])
+        out |= set(at[(mem != mem[0]).any(axis=0)].tolist())
+    for pc in todo:
+        r = of(*OPCODES[image[pc]])
+        if not r.stores or r.mode not in ("abs", "zp", *INDEXED):
+            continue
+        lo = image[(pc + 1) & 0xFFFF]
+        base = lo if r.mode.startswith("zp") else lo | image[(pc + 2) & 0xFFFF] << 8
+        span = range(1) if r.mode in ("abs", "zp") else range(0x100)
+        wrap = 0xFF if r.mode.startswith("zp") else 0xFFFF
+        out |= {(base + k) & wrap for k in span}
+    return out
 
 
 # pylint: disable-next=too-many-arguments,too-many-locals
@@ -158,10 +184,11 @@ def infeasible(
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
     branch, over the executed and unrun code from ``entries``, its flag holds only the value
     of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
-    no value; every other byte of the code, and of ``fixed`` (the bytes the caller holds
-    fixed, given explicitly: song data is fixed only where the caller names it), holds its
-    value in ``image`` or in one of the other start states ``states`` (images of the whole
-    address space), read direct or through an index, and any other byte any value; an
+    no value; a byte of the code no run fetched patched, no unrun store may write and every
+    start state ``states`` (images of the whole address space) holds alike holds its value
+    in ``image``, a byte of ``fixed`` (the bytes the caller holds fixed, given explicitly:
+    song data is fixed only where the caller names it) its value in ``image`` or one of
+    ``states``, read direct or through an index, and any other byte any value; an
     executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
     such values reads theirs alone;
     ``held`` ``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) bounds a stored byte
@@ -198,15 +225,15 @@ def stored_bits(
     writes=None,
 ):
     """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) per byte of ``stored``
-    outside the stack page and the ``volatile`` ranges: the values it holds in ``image`` and
-    ``states`` and those each store of the executed and unrun code from ``entries`` may leave
-    in it, the stored byte's values (``S``) by the value-set analysis before the store. A store
-    writes its operand's byte, through an index the bytes its index's values reach, else the
-    bytes ``writes`` (``{pc: addresses}``) gives it, else any of them. The bounds grow from
-    the start values until the stores leave no value outside them, each analysed with the
-    stored bytes holding their bounds; a byte growing a second time takes the bound the
-    stores give with every stored byte any value. The other arguments are
-    :func:`infeasible`'s, whose ``held`` the result is."""
+    outside the stack page and the ``volatile`` ranges: its value in ``image`` where every
+    state of ``states`` holds it too, else any value, and those each store of the executed and
+    unrun code from ``entries`` may leave in it, the stored byte's values (``S``) by the
+    value-set analysis before the store. A store writes its operand's byte, through an index
+    the bytes its index's values reach, else the bytes ``writes`` (``{pc: addresses}``) gives
+    it, else any of them. The bounds grow from the start values until the stores leave no
+    value outside them, each analysed with the stored bytes holding their bounds; a byte
+    growing a second time takes the bound the stores give with every stored byte any value.
+    The other arguments are :func:`infeasible`'s, whose ``held`` the result is."""
     image, stored = bytes(image), frozenset(stored)
     keep = sorted(a for a in stored if oracles.held(a, volatile))
     start = _start_values(image, states, keep)
@@ -234,13 +261,15 @@ def stored_bits(
 
 
 def _start_values(image, states, keep):
-    """``{address: bytes}`` of the addresses ``keep``: the values each holds in ``image`` and
-    ``states``."""
+    """``{address: bytes}`` of the addresses ``keep``: the value each holds in ``image`` where
+    every state of ``states`` holds it too, else any byte (a value init varies is
+    variable)."""
     if not keep:
         return {}
     at = np.asarray(keep, np.intp)
     mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8)[at] for m in (image, *states)])
-    return {a: L.ByteSet.of(np.isin(np.arange(256), mem[:, k])) for k, a in enumerate(keep)}
+    same = (mem == mem[0]).all(axis=0)
+    return {a: 1 << int(mem[0, k]) if same[k] else L.ByteSet.top for k, a in enumerate(keep)}
 
 
 def _stores(code, before, starts, keep, writes):

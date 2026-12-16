@@ -32,12 +32,15 @@ The proof runs the value-set analysis of `cloudchaymber.ranges` over the execute
 code. Its inputs:
 
 - Every byte of the code (each executed and unrun instruction's bytes, operands included)
-  and of `fixed`, not in `stored`, outside the stack page and the `volatile` ranges, holds a
-  value it has in the image or in one of the other start states `states`
-  (`unstored(image, states, stored, volatile, *, only)`, `only` the code and `fixed`). Any
-  other byte holds any value. A byte whose values differ between the start states holds any
-  of them, so a side is proven only where every combination fixes its flag: the bits it
-  tests may not differ between the states.
+  that does not vary, outside the stack page and the `volatile` ranges, holds its value in
+  the image. A code byte varies where it is in `stored`, where the runs fetched it patched
+  (`fetches`), where a store of the unrun code may write it (at its operand's address,
+  through an index any of the 256 bytes from it), or where its value differs between the
+  image and the other start states `states` (init varies it). A varying byte holds any
+  value, so a side its test decides is not proven.
+- Each byte of `fixed` holds a value it has in the image or in one of `states`
+  (`unstored(image, states, stored, volatile, *, only)`). A side is proven only where every
+  combination fixes its flag. Any other byte, song data among them, holds any value.
 - `fixed` names the bytes outside the code that the proof holds constant, typically the
   bytes init leaves that play never stores. Song data varies: a side its test decides is
   proven only where the caller names its bytes in `fixed`. `fixed=()` holds the code's bytes
@@ -71,8 +74,9 @@ the runs never took, or with a data byte the runs never store changed, is outsid
 
 `stored_bits(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
 states=(), fixed, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
-`stored` outside the stack page and the `volatile` ranges: the values it holds in the start
-states and those each store may leave in it. It is `infeasible`'s `held`; its other
+`stored` outside the stack page and the `volatile` ranges: the value it holds in the image
+where every start state holds it too (else any value, since init varies it), and those each
+store may leave in it. It is `infeasible`'s `held`; its other
 arguments are `infeasible`'s, `fixed` required as there.
 
 - A store's values are its stored byte (`S`) by the value-set analysis of `ranges` before
@@ -91,8 +95,8 @@ arguments are `infeasible`'s, `fixed` required as there.
   the rounds, the result is inductive: from bytes within it, no store leaves a byte outside
   it.
 
-Never-stored bytes have no entry: `infeasible` holds those of the code and `fixed` to their
-start values and the others to any value.
+Never-stored bytes have no entry: `infeasible` holds the code's that do not vary to their
+image values, those of `fixed` to their start values and the others to any value.
 
 ## Needed bits
 

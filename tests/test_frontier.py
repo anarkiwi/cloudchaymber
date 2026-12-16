@@ -828,3 +828,152 @@ def test_a_byte_shifted_from_song_data_stays_variable():
     for v in range(256):
         img[lab["song"]] = v
         assert lab["arm"] not in recorded(img, [(lab["play"], 0)]).succ.get(lab["br"], ())
+
+
+#: Branches the code alone fixes, each side behind it never run: an immediate's sign tested
+#: twice, a compare of an immediate refined by its branches, a cleared carry, a set bit, and
+#: emomyst's ``$1811``: a sign guard or a zero before ``TAY; CPY #$CB; BCS``.
+IDIOMS = """
+play:   LDX #$FF
+        BPL never
+        STX $FE
+bmi:    BMI on
+        JMP never
+on:     LDA $FB
+        CMP #$40
+        BEQ eq
+        BCC lt
+bcs:    BCS ge
+        JMP never
+lt:     CLC
+bcc:    BCC ok
+        JMP never
+eq:     ORA #$01
+bne:    BNE ok
+        JMP never
+ge:     NOP
+ok:     LDA $FC
+        BPL pos
+        LDA #$00
+pos:    TAY
+        CPY #$CB
+cpy:    BCS never
+        RTS
+never:  INC $FE
+        RTS
+"""
+
+
+def test_the_code_alone_proves_its_idioms():
+    """Each side an idiom fixes is infeasible with nothing but the code fixed and every data
+    byte variable."""
+    img, lab = assemble(IDIOMS)
+    runs = [
+        recorded(bytearray(img[:0xFB]) + bytes([v, w]) + img[0xFD:], [(lab["play"], 0)])
+        for v, w in ((0x10, 0x05), (0x40, 0x85), (0x90, 0x22))
+    ]
+    executed = set().union(*(P.insn for P in runs))
+    edges = {(p, q) for P in runs for p, qs in P.succ.items() for q in qs}
+    got = F.infeasible(img, executed, edges, [lab["play"]], stored={0xFE}, fixed=())
+    assert set(got) == {
+        (lab["bmi"], lab["bmi"] + 2),
+        (lab["bcs"], lab["bcs"] + 2),
+        (lab["bcc"], lab["bcc"] + 2),
+        (lab["bne"], lab["bne"] + 2),
+        (lab["cpy"], lab["never"]),
+        (lab["play"] + 2, lab["never"]),
+    }
+
+
+#: emomyst's ``$14A8``: a mask play patches to ``$3F`` or ``$FF`` by its song byte, the masked
+#: song byte stored and tested by ``BIT``.
+PATCHED = """
+play:   LDY #$FF
+        LDA $FB
+        BEQ keep
+        LDY #$3F
+keep:   STY mask+1
+        LDY #$00
+        LDA ($FC),Y
+mask:   AND #$3F
+        STA $F0
+        BIT $F0
+bvs:    BVS arm
+bmi:    BMI arm
+        RTS
+arm:    INC $FE
+        RTS
+song:   .byte $06,$19,$1A
+"""
+
+
+def test_a_patched_mask_leaves_the_bits_it_may_keep_variable():
+    """No song byte has bit 6 or 7 set, and every run masks, but the mask is patched to
+    ``$FF`` where ``$FB`` is 0: the song byte's bits reach ``BIT`` and neither side is
+    proven; the reference VM takes both."""
+    img, lab = assemble(PATCHED)
+    images = []
+    for k in range(3):
+        m = bytearray(img)
+        m[0xFB], m[0xFC], m[0xFD] = 1, (lab["song"] + k) & 0xFF, (lab["song"] + k) >> 8
+        images.append(m)
+    runs = [recorded(m, [(lab["play"], 0)]) for m in images]
+    executed = set().union(*(P.insn for P in runs))
+    edges = {(p, q) for P in runs for p, qs in P.succ.items() for q in qs}
+    stored = set().union(*(P.stored for P in runs))
+    fetches = {lab["mask"] + 1: (0x3F,)}
+    args = (images[0], executed, edges, [lab["play"]])
+    kw = {"stored": stored, "states": images[1:], "fetches": fetches, "fixed": ()}
+    held = F.stored_bits(*args, **kw)
+    assert held[lab["mask"] + 1] == 1 << 0x3F | 1 << 0xFF
+    got = F.infeasible(*args, held=held, **kw)
+    assert (lab["bvs"], lab["arm"]) not in got and (lab["bmi"], lab["arm"]) not in got
+    m = bytearray(images[0])
+    m[0xFB] = 0
+    for v, side in ((0x46, "bvs"), (0x86, "bmi")):
+        m[lab["song"]] = v
+        assert lab["arm"] in recorded(m, [(lab["play"], 0)]).succ[lab[side]]
+
+
+#: ghouls' ``$6381``: an immediate whose operand only the code behind its own branch patches.
+ONESHOT = """
+play:   LDX #$00
+br:     BEQ out
+        INC play+1
+out:    RTS
+"""
+
+
+def test_a_code_byte_patched_or_varied_by_init_is_variable():
+    """An immediate's operand byte is variable where a store of the unrun code may write it,
+    where the runs fetched it patched, or where the start states differ on it: none of these
+    proves the side. A code byte every state holds alike and nothing writes proves it."""
+    img, lab = assemble(ONESHOT)
+    P = recorded(img, [(lab["play"], 0)])
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    args = (img, set(P.insn), edges, [lab["play"]])
+    side = (lab["br"], lab["br"] + 2)
+    assert side not in F.infeasible(*args, fixed=())
+    plain, lab2 = assemble(ONESHOT.replace("        INC play+1\n", "        NOP\n"))
+    P = recorded(plain, [(lab2["play"], 0)])
+    edges = {(p, q) for p, qs in P.succ.items() for q in qs}
+    args = (plain, set(P.insn), edges, [lab2["play"]])
+    assert side in F.infeasible(*args, fixed=())
+    assert side not in F.infeasible(*args, fetches={lab2["play"] + 1: (0,)}, fixed=())
+    other = bytearray(plain)
+    other[lab2["play"] + 1] = 1
+    assert side not in F.infeasible(*args, states=[other], fixed=())
+    assert side in F.infeasible(*args, states=[bytearray(plain)], fixed=())
+
+
+def test_a_stored_byte_init_varies_starts_as_any_value():
+    """A stored byte whose start value differs between the states starts as any value; one
+    every state starts alike starts as its value."""
+    (img,), lab, executed, edges, stored = _facts(MASKED)
+    args = (img, executed, edges, [lab["play"]])
+    other = bytearray(img)
+    other[0xFC] = 0x80
+    held = F.stored_bits(*args, stored=stored, states=[other], fixed=())
+    assert held[0xFC] == ByteSet.top
+    held = F.stored_bits(*args, stored=stored, states=[bytearray(img)], fixed=())
+    assert held[0xFC] == ByteSet.of([v < 0x40 for v in range(256)]) | 1 << img[0xFC]
