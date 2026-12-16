@@ -127,8 +127,7 @@ def _code(image, executed, edges, entries, stored, volatile, fetches, states, he
     sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
     graph, _ = Graph.of_lift(image, starts, code - stored, jumps, sets, [], entries)
     graph.maydef = callee_writes(graph)
-    only = None if fixed is None else code | set(fixed)
-    data = {**(held or {}), **unstored(image, states, stored, volatile, only)}
+    data = {**(held or {}), **unstored(image, states, stored, volatile, only=code | set(fixed))}
     memory = oracles.CodeOnly({}, volatile, data)
     for pc, at in (reads or {}).items():
         if pc in starts and at and all(a in data for a in at):
@@ -152,13 +151,14 @@ def infeasible(
     fetches=None,
     states=(),
     held=None,
-    fixed=None,
+    fixed,
     reads=None,
 ):
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
     branch, over the executed and unrun code from ``entries``, its flag holds only the value
     of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
-    no value; every other byte of the code, and of ``fixed`` (None: every byte), holds its
+    no value; every other byte of the code, and of ``fixed`` (the bytes the caller holds
+    fixed, given explicitly: song data is fixed only where the caller names it), holds its
     value in ``image`` or in one of the other start states ``states`` (images of the whole
     address space), read direct or through an index, and any other byte any value; an
     executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
@@ -192,7 +192,7 @@ def stored_bits(
     volatile=(),
     fetches=None,
     states=(),
-    fixed=None,
+    fixed,
     reads=None,
     writes=None,
 ):
@@ -288,15 +288,13 @@ def _union(data, at):
     return out
 
 
-def unstored(image, states, stored, volatile=(), only=None):
-    """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) of the bytes outside
-    ``stored``, the stack page and the ``volatile`` ranges, of ``only`` where given: the
-    values each holds in ``image`` and ``states``."""
+def unstored(image, states, stored, volatile=(), *, only):
+    """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) of the bytes of ``only``
+    outside ``stored``, the stack page and the ``volatile`` ranges: the values each holds in
+    ``image`` and ``states``."""
     mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8) for m in (image, *states)])
-    keep = np.ones(0x10000, bool)
-    if only is not None:
-        keep[:] = False
-        keep[sorted(only)] = True
+    keep = np.zeros(0x10000, bool)
+    keep[sorted(only)] = True
     keep[0x100:0x200] = False
     keep[sorted(stored)] = False
     for lo, hi in volatile:

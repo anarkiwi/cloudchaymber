@@ -1,6 +1,7 @@
 """The code runs have not reached and the branch sides no path takes
 (:mod:`cloudchaymber.frontier`)."""
 
+import pytest
 from asm import assemble
 from runs import recorded
 
@@ -73,7 +74,7 @@ def test_a_side_the_code_fixes_is_infeasible_and_one_data_decides_is_not():
     may be stored does not."""
     img, lab, executed, edges, P = _run()
     stored = set(P.stored) | {0xFB, 0xFC, 0xFD}
-    why = F.infeasible(img, executed, edges, [lab["play"]], stored=stored)
+    why = F.infeasible(img, executed, edges, [lab["play"]], stored=stored, fixed=())
     assert why == {
         (lab["fixed"] - 5, lab["fixed"] - 3): f"Z is 1 before ${lab['fixed'] - 5:04X}",
         (lab["notz"] - 5, lab["notz"] - 3): f"Z is 0 before ${lab['notz'] - 5:04X}",
@@ -90,7 +91,7 @@ def test_a_patched_branch_operand_s_targets_are_those_fetched():
     edges = {(lab["play"], lab["br"]), (lab["br"], lab["a"])}
     got = F.frontier(img, {lab["play"], lab["br"], lab["a"]}, edges, fetched)
     assert [(f.target, f.taken) for f in got] == [(lab["b"], True)]
-    assert not F.infeasible(img, set(), set(), [lab["play"]])
+    assert not F.infeasible(img, set(), set(), [lab["play"]], fixed=())
 
 
 def test_a_computed_jump_takes_the_targets_run():
@@ -103,14 +104,31 @@ def test_a_computed_jump_takes_the_targets_run():
     sides = F.frontier(img, set(P.insn), edges)
     assert len(sides) == 1 and sides[0].unrun == (lab["out"] - 3,)
     stored = set(P.stored) | {0xFB}
-    assert not F.infeasible(img, set(P.insn), edges, [lab["play"]], stored=stored)
+    assert not F.infeasible(img, set(P.insn), edges, [lab["play"]], stored=stored, fixed=())
 
 
-def test_a_byte_never_stored_holds_the_image_s_value():
-    """A loaded byte no run may store is the image's, and fixes the branch on it."""
+def test_a_fixed_byte_never_stored_holds_the_image_s_value():
+    """A loaded byte no run may store, given fixed, is the image's, and fixes the branch on
+    it."""
     img, lab, executed, edges, P = _run()
-    why = F.infeasible(img, executed, edges, [lab["play"]], stored=P.stored)
+    why = F.infeasible(img, executed, edges, [lab["play"]], stored=P.stored, fixed={0xFB})
     assert why[(lab["play"] + 2, lab["data"] - 1)] == f"Z is 1 before ${lab['play'] + 2:04X}"
+
+
+def test_song_data_is_variable_unless_given_fixed():
+    """A byte no run stores and no code holds, song data, holds any value unless ``fixed``
+    names it: the side its test decides is not proven with the code's bytes alone, and the
+    caller always states the fixed bytes."""
+    img, lab, executed, edges, P = _run()
+    side = (lab["play"] + 2, lab["data"] - 1)
+    args = (img, executed, edges, [lab["play"]])
+    assert side not in F.infeasible(*args, stored=P.stored, fixed=())
+    assert side not in F.infeasible(*args, stored=P.stored, fixed={0xFC, 0xFD})
+    assert side in F.infeasible(*args, stored=P.stored, fixed={0xFB})
+    with pytest.raises(TypeError):
+        F.infeasible(*args, stored=P.stored)  # pylint: disable=missing-kwoa
+    with pytest.raises(TypeError):
+        F.stored_bits(*args, stored=P.stored)  # pylint: disable=missing-kwoa
 
 
 def test_code_past_a_patched_branch_is_analysed_from_its_fetched_targets():
@@ -131,7 +149,9 @@ c:      RTS
     edges = {(lab["play"], lab["br"]), (lab["br"], lab["b"]), (lab["b"], lab["b"] + 2)}
     edges.add((lab["b"] + 2, lab["c"]))
     fetched = {lab["br"] + 1: (off,)}
-    why = F.infeasible(img, executed, edges, [lab["play"]], stored={lab["br"] + 1}, fetches=fetched)
+    why = F.infeasible(
+        img, executed, edges, [lab["play"]], stored={lab["br"] + 1}, fetches=fetched, fixed=()
+    )
     assert why == {
         (lab["br"], lab["a"]): f"Z is 1 before ${lab['br']:04X}",
         (lab["b"] + 2, lab["b"] + 4): f"Z is 0 before ${lab['b'] + 2:04X}",
@@ -180,10 +200,12 @@ def test_an_indexed_read_of_unstored_data_depends_only_on_its_index():
     (img,), lab, executed, edges, stored = _facts(VOICES)
     side = (lab["br"], lab["br"] + 2)
     assert [(f.branch, f.target) for f in F.frontier(img, executed, edges)] == [side]
-    why = F.infeasible(img, executed, edges, [lab["play"]], stored=stored)
-    assert why == {side: f"Z is 1 before ${lab['br']:04X}"}
     tab = range(lab["tab"], lab["tab"] + 15)
-    assert not F.infeasible(img, executed, edges, [lab["play"]], stored=stored | set(tab))
+    why = F.infeasible(img, executed, edges, [lab["play"]], stored=stored, fixed=tab)
+    assert why == {side: f"Z is 1 before ${lab['br']:04X}"}
+    assert not F.infeasible(
+        img, executed, edges, [lab["play"]], stored=stored | set(tab), fixed=tab
+    )
 
 
 def test_only_the_code_and_the_fixed_bytes_hold_their_start_values_where_fixed_is_given():
@@ -221,12 +243,15 @@ def test_bytes_play_never_stores_hold_each_start_state_s_values():
     bits differ between the states it is not proven, though no run takes it."""
     images, lab, executed, edges, stored = _facts(SONGS, (0, 1), (2, 5))
     side = (lab["br"], lab["br"] + 2)
-    got = F.infeasible(images[0], executed, edges, [lab["play"]], stored=stored, states=images[1:])
+    args = (executed, edges, [lab["play"]])
+    got = F.infeasible(images[0], *args, stored=stored, states=images[1:], fixed={0xFB, 0xFC})
     assert got == {side: f"Z is 0 before ${lab['br']:04X}"}
+    assert not F.infeasible(images[0], *args, stored=stored, states=images[1:], fixed=())
     images, lab, executed, edges, stored = _facts(SONGS, (0, 1), (1, 0))
     assert [(f.branch, f.target) for f in F.frontier(images[0], executed, edges)] == [side]
-    assert F.infeasible(images[0], executed, edges, [lab["play"]], stored=stored)
-    got = F.infeasible(images[0], executed, edges, [lab["play"]], stored=stored, states=images[1:])
+    args = (executed, edges, [lab["play"]])
+    assert F.infeasible(images[0], *args, stored=stored, fixed={0xFB, 0xFC})
+    got = F.infeasible(images[0], *args, stored=stored, states=images[1:], fixed={0xFB, 0xFC})
     assert not got
 
 
@@ -249,9 +274,9 @@ def test_a_stored_byte_holds_the_values_held_gives_it():
     the bit the branch tests."""
     (img,), lab, executed, edges, stored = _facts(MASKED)
     side = (lab["br"], lab["never"])
-    assert not F.infeasible(img, executed, edges, [lab["play"]], stored=stored)
+    assert not F.infeasible(img, executed, edges, [lab["play"]], stored=stored, fixed=())
     held = {0xFC: sum(1 << v for v in range(0x40))}
-    got = F.infeasible(img, executed, edges, [lab["play"]], stored=stored, held=held)
+    got = F.infeasible(img, executed, edges, [lab["play"]], stored=stored, held=held, fixed=())
     assert got == {side: f"V is 0 before ${lab['br']:04X}"}
 
 
@@ -260,7 +285,7 @@ def test_unstored_is_each_state_s_values_outside_the_stored_stack_and_volatile()
     bytes, the stack page or the volatile ranges."""
     a, b = bytearray(0x10000), bytearray(0x10000)
     a[0x10], b[0x10], a[0x20], b[0x20] = 1, 2, 3, 3
-    got = F.unstored(a, [b], {0x30}, [(0xD000, 0xD400)])
+    got = F.unstored(a, [b], {0x30}, [(0xD000, 0xD400)], only=range(0x10000))
     assert got[0x10] == 0b110 and got[0x20] == 1 << 3 and got[0x40] == 1
     assert 0x30 not in got and 0x150 not in got and 0xD000 not in got and 0xD400 in got
     assert set(F.unstored(a, [b], {0x30}, (), only={0x10, 0x30, 0x150})) == {0x10}
@@ -293,10 +318,12 @@ def test_an_executed_load_reads_the_values_of_its_certified_addresses():
     reads = {pc: at for pc in P.insn for _, st, at in P.accesses(pc) if not st}
     args = (img, set(P.insn), edges, [lab["play"]])
     assert reads[lab["rd"]] == frozenset(range(lab["tab"], lab["tab"] + 4))
-    assert not F.infeasible(*args, stored=P.stored)
-    got = F.infeasible(*args, stored=P.stored, reads=reads)
+    tab = range(lab["tab"], lab["tab"] + 8)
+    assert not F.infeasible(*args, stored=P.stored, fixed=tab)
+    assert not F.infeasible(*args, stored=P.stored, reads=reads, fixed=())
+    got = F.infeasible(*args, stored=P.stored, reads=reads, fixed=tab)
     assert got == {(lab["br"], lab["br"] + 2): f"Z is 1 before ${lab['br']:04X}"}
-    assert not F.infeasible(*args, stored=P.stored | {lab["tab"]}, reads=reads)
+    assert not F.infeasible(*args, stored=P.stored | {lab["tab"]}, reads=reads, fixed=tab)
 
 
 def _cubed(cubes, v):
@@ -616,7 +643,9 @@ def test_stored_bits_are_the_values_each_store_mode_writes():
     img, lab, P = _modes()
     edges = {(p, q) for p, qs in P.succ.items() for q in qs}
     writes = {pc: at for pc in P.insn for _, st, at in P.accesses(pc) if st}
-    got = F.stored_bits(img, set(P.insn), edges, [lab["play"]], stored=P.stored, writes=writes)
+    got = F.stored_bits(
+        img, set(P.insn), edges, [lab["play"]], stored=P.stored, writes=writes, fixed=()
+    )
     assert set(got) == set(P.stored) - set(range(0x100, 0x200))
     indexed = set()
     for k, (_, mode) in enumerate(RMW):
@@ -638,7 +667,7 @@ def test_a_store_of_no_known_address_may_write_every_stored_byte():
     byte: each holds its values too."""
     img, lab, P = _modes()
     edges = {(p, q) for p, qs in P.succ.items() for q in qs}
-    got = F.stored_bits(img, set(P.insn), edges, [lab["play"]], stored=P.stored)
+    got = F.stored_bits(img, set(P.insn), edges, [lab["play"]], stored=P.stored, fixed=())
     nibble = ByteSet.of([0x30 <= v < 0x40 for v in range(256)])
     assert all(v & nibble == nibble for a, v in got.items() if a != 0xFB)
     for a, values in P.f.cells.items():
@@ -651,9 +680,9 @@ def test_stored_bits_prove_a_bit_no_store_sets():
     infeasible; patched to keep every bit, the mask proves nothing."""
     (img,), lab, executed, edges, stored = _facts(MASKED)
     args = (img, executed, edges, [lab["play"]])
-    held = F.stored_bits(*args, stored=stored)
+    held = F.stored_bits(*args, stored=stored, fixed=())
     assert held[0xFC] == ByteSet.of([v < 0x40 for v in range(256)]) | 1 << img[0xFC]
-    got = F.infeasible(*args, stored=stored, held=held)
+    got = F.infeasible(*args, stored=stored, held=held, fixed=())
     assert got == {(lab["br"], lab["never"]): f"V is 0 before ${lab['br']:04X}"}
     patched = MASKED.replace(
         "        INC $FB\n", "        INC $FB\n        LDA #$FF\n        STA mask+1\n"
@@ -662,9 +691,9 @@ def test_stored_bits_prove_a_bit_no_store_sets():
     (img,), lab, executed, edges, stored = _facts(patched)
     fetches = {lab["mask"] + 1: (0x3F,)}
     args = (img, executed, edges, [lab["play"]])
-    held = F.stored_bits(*args, stored=stored, fetches=fetches)
+    held = F.stored_bits(*args, stored=stored, fetches=fetches, fixed=())
     assert held[lab["mask"] + 1] == 1 << 0x3F | 1 << 0xFF and held[0xFC] == ByteSet.top
-    assert not F.infeasible(*args, stored=stored, held=held, fetches=fetches)
+    assert not F.infeasible(*args, stored=stored, held=held, fetches=fetches, fixed=())
 
 
 def test_stored_bits_skip_code_no_path_reaches():
@@ -682,5 +711,5 @@ on:     LDA $FB
         RTS
 """
     (img,), lab, executed, edges, stored = _facts(src)
-    got = F.stored_bits(img, executed, edges, [lab["play"]], stored=stored)
+    got = F.stored_bits(img, executed, edges, [lab["play"]], stored=stored, fixed=())
     assert got[0xFC] == ByteSet.of([v < 0x10 for v in range(256)])
