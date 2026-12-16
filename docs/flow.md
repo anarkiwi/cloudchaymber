@@ -132,7 +132,17 @@ calls)` routes each `RTS` reached from a callee to its callers' return sites, an
 `control_dependence(edges)` gives each node the branches it is directly control dependent on
 (by the postdominator tree). `stored_first(pc, edges, accesses, cand, patched=())` splits the
 bytes of `cand` into those every path from `pc` stores alone before any load of them, and the
-rest.
+rest. `store_bytes(mem, starts, fetches=None)` marks the bytes the decoded stores among
+`starts` may write by their operands (absolute and zero page, the 256 bytes from an indexed
+base; not indirect, stack or unstable stores), and `successors(m, a, op=)` decodes one
+instruction as another opcode form over the same operand bytes.
+
+Two analyses over a program's code: `copies(graph, mem, keys, size=COPY)` pairs the sites
+`keys` (`(pc, store)`) at one place of straight runs (`Graph.block`) of the same opcodes, at
+least `COPY` long, and one store kind; `inductions(P)` gives `{(pc, store): (lo, hi)}` for the
+indexed accesses whose index is a loop induction the code bounds (stepped by constants around
+a cycle that starts from immediates, its exit tested on it), with the facts' index range. It
+reads a program's reaching definitions (*Programs*).
 
 ## Solving
 
@@ -198,5 +208,10 @@ holding:
 | `f.cells`, `f.fetches` | per stored address the values it holds, and per stored code byte the values it is fetched with |
 | `f.states`, `f.state_slots` | per start state `{(pc, store): addresses}` of the last slot, and per slot `{(pc, store, i): addresses}` (None where the facts keep none) |
 | `graph` | `Graph.of_facts(P)` |
+| `ids`, `defs` | the reaching definitions: `{(pc, loc): id}` and each id's `(pc, loc)` (`pc` None at an entry); each executed form's `defs` `{loc: input locations}` |
+| `reach(pc, loc)` | the ids of the definitions of `loc` reaching `pc` |
+| `f.bases` | per indexed access slot `(pc, store, i)` its `(base, index)` pairs |
 
-deity-informant's `extents.Program` is one; `tests/runs.py` records one from concrete runs.
+`flow.graph.inductions` reads the last four.
+
+darc-cyty's `extents.Program` is one; `tests/runs.py` records one from concrete runs.

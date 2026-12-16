@@ -7,7 +7,7 @@ from asm import assemble
 
 from cloudchaymber.flow.graph import LEN, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits, from_values
-from cloudchaymber.vsa.resolve import Tables, _View, split_table
+from cloudchaymber.vsa.resolve import Tables, View, split_table
 from cloudchaymber.vsa.smc import RETURN, Writer, analyze
 
 ORG = 0x0800
@@ -370,6 +370,6 @@ def test_view_load_unions_overlay_and_constants():
     const[0x10:0x12] = True
     m = np.zeros(0x10000, np.uint8)
     m[0x10], m[0x11] = 5, 6
-    view = _View(const, m, {0x12: 1 << 7})
+    view = View(const, m, {0x12: 1 << 7})
     assert bits(view.load(from_values([0x10, 0x11, 0x12], 2))).tolist() == [5, 6, 7]
     assert view.load(from_values([0x10, 0x13], 2)) == TOP8

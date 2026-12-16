@@ -1,8 +1,9 @@
 """The code runs have not reached, and the branch sides no path can take (docs/frontier.md).
 
 :func:`frontier` walks, by decoding alone, from each side of an executed branch the runs never
-took to the code they did run. :func:`infeasible` proves a side untaken on every path the code
-allows: the branch's flag before it holds only the other value (:mod:`.ranges`).
+took to the code they did run. :func:`unreachable` proves a side untaken on every path the code
+allows: the branch's flag before it holds only the other value, by the code alone or, given
+data values, by :mod:`.ranges`.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from .flow import lattice as L
 from .flow.lattice import ByteSet
 from .flow import memory as oracles
 from .flow import semantics as S
-from .flow.graph import Graph, callee_writes
+from .flow.graph import Graph, callee_writes, store_bytes
 from .flow.memory import INDEXED
 from .flow.semantics import of
 from .isa import OPCODES, length, s8
@@ -28,9 +29,10 @@ __all__ = [
     "Relation",
     "TAKEN",
     "frontier",
-    "infeasible",
     "stored_bits",
     "unrun",
+    "unreachable",
+    "unreachable_static",
     "unstored",
 ]
 
@@ -119,18 +121,91 @@ def frontier(image, executed, edges, fetches=None):
     return out
 
 
-def _code(image, executed, edges, entries, stored, volatile, fetches, states, held, fixed, reads):
-    """``(sides, starts, code)``: the frontier of ``image`` and the :class:`.ranges.Code` of its
-    executed and unrun code from ``entries`` that :func:`infeasible` and :func:`stored_bits`
-    analyse (their arguments)."""
+def _structure(image, executed, edges, entries, stored, fetches, states, *, per_side=True):
+    """``(sides, starts, code, groups)``: the frontier of ``image``, its executed and unrun
+    instruction starts and their bytes, and ``[(sides, var, graph)]``: the sides that share
+    the bytes that vary for their proof (:func:`_variable`, :func:`_side_writes`) and the
+    :class:`.flow.graph.Graph` over the starts from ``entries`` with those bytes varying.
+    Without ``per_side``, one group whose bytes vary for every side."""
     sides = frontier(image, executed, edges, fetches)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
-    var = _variable(image, states, stored, fetches, starts - set(executed), only=code)
-    jumps = _transfers(image, starts, edges, var, fetches)
-    sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
-    graph, _ = Graph.of_lift(image, starts, code - var, jumps, sets, [], entries)
-    graph.maydef = callee_writes(graph)
+    base = _variable(image, states, stored, fetches, (), only=code)
+    if per_side:
+        extra = _side_writes(image, sides, starts, base, fetches)
+    else:
+        every = frozenset().union(*(_store_writes(image, pc) for pc in starts - set(executed)))
+        extra = {f: every for f in sides}
+    by = {}
+    for f in sides:
+        by.setdefault(extra[f], []).append(f)
+    groups = []
+    for more, fs in list(by.items()) or [(frozenset(), [])]:
+        var = base | more
+        jumps = _transfers(image, starts, edges, var, fetches)
+        sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
+        graph, _ = Graph.of_lift(image, starts, code - var, jumps, sets, [], entries)
+        graph.maydef = callee_writes(graph)
+        groups.append((fs, var, graph))
+    return sides, starts, code, groups
+
+
+def _store_writes(image, pc):
+    """The addresses a store at ``pc`` may write by its operand: its byte, through an index the
+    256 from its base; none for any other instruction."""
+    r = of(*OPCODES[image[pc]])
+    if not r.stores or r.mode not in ("abs", "zp", *INDEXED):
+        return frozenset()
+    lo = image[(pc + 1) & 0xFFFF]
+    base = lo if r.mode.startswith("zp") else lo | image[(pc + 2) & 0xFFFF] << 8
+    span = range(1) if r.mode in ("abs", "zp") else range(0x100)
+    wrap = 0xFF if r.mode.startswith("zp") else 0xFFFF
+    return frozenset((base + k) & wrap for k in span)
+
+
+def _side_writes(image, sides, starts, base, fetches):
+    """``{side: addresses}``: what the unrun stores may write that a path not taking the side
+    reaches. Unrun code is entered only through frontier sides, so those are the stores of
+    the other sides' unrun code. Every unrun store counts where that is unclear: another
+    side's unrun code holds a computed jump or a varying byte, or the stores counted may
+    write an opcode or a transfer's operand."""
+    writes = {pc: _store_writes(image, pc) for f in sides for pc in f.unrun}
+    writes = {pc: w for pc, w in writes.items() if w}
+    every = frozenset().union(*writes.values()) if writes else frozenset()
+    control = set()
+    for pc in starts:
+        for op in set((fetches or {}).get(pc) or (image[pc],)):
+            mn, mode = OPCODES[op]
+            control.add(pc)
+            if mode == "rel" or mn in ("JMP", "JSR"):
+                control.update((pc + k) & 0xFFFF for k in range(1, length(op)))
+    unclear, count, own = set(), {}, {}
+    for f in sides:
+        key = (f.branch, f.target)
+        own[key] = {pc for pc in f.unrun if pc in writes}
+        for pc in own[key]:
+            count[pc] = count.get(pc, 0) + 1
+        for pc in f.unrun:
+            span = {(pc + k) & 0xFFFF for k in range(length(image[pc]))}
+            if OPCODES[image[pc]] == ("JMP", "ind") or span & base:
+                unclear.add(key)
+    out = {}
+    for f in sides:
+        key = (f.branch, f.target)
+        if unclear - {key}:
+            out[f] = every
+            continue
+        got = frozenset().union(
+            *(w for pc, w in writes.items() if count[pc] - (pc in own[key]) > 0)
+        )
+        out[f] = every if got & control else got
+    return out
+
+
+def _code(image, starts, code, var, graph, volatile, states, held, fixed, reads):
+    # pylint: disable=too-many-arguments
+    """The :class:`.ranges.Code` of the starts over ``graph`` with ``var`` varying, that the
+    value-range proof and :func:`stored_bits` analyse (their arguments)."""
     data = {
         **(held or {}),
         **unstored(image, states, var, volatile, only=(code - var) | set(fixed)),
@@ -143,33 +218,26 @@ def _code(image, executed, edges, entries, stored, volatile, fetches, states, he
         at = (pc + 1) & 0xFFFF
         if at in var and at in data and any(m == "imm" for _, m, _ in graph.forms[pc]):
             memory.values[pc] = data[at]
-    return sides, starts, Code(graph, memory)
+    return Code(graph, memory)
 
 
 def _variable(image, states, stored, fetches, todo, *, only):
     """The bytes of ``only`` (code) that vary: those ``stored`` (the runs may write them), those
     the runs fetched patched (``fetches``), those whose value differs between ``image`` and the
     other start states ``states``, and those a store of the unrun instructions ``todo`` may
-    write at its operand's address, through an index any of the 256 bytes from it."""
+    write (:func:`_store_writes`)."""
     out = set(stored) | {a for a, v in (fetches or {}).items() if v}
     if states:
         at = np.asarray(sorted(only), np.intp)
         mem = np.stack([np.frombuffer(bytes(m)[:0x10000], np.uint8)[at] for m in (image, *states)])
         out |= set(at[(mem != mem[0]).any(axis=0)].tolist())
     for pc in todo:
-        r = of(*OPCODES[image[pc]])
-        if not r.stores or r.mode not in ("abs", "zp", *INDEXED):
-            continue
-        lo = image[(pc + 1) & 0xFFFF]
-        base = lo if r.mode.startswith("zp") else lo | image[(pc + 2) & 0xFFFF] << 8
-        span = range(1) if r.mode in ("abs", "zp") else range(0x100)
-        wrap = 0xFF if r.mode.startswith("zp") else 0xFFFF
-        out |= {(base + k) & wrap for k in span}
+        out |= _store_writes(image, pc)
     return out
 
 
-# pylint: disable-next=too-many-arguments,too-many-locals
-def infeasible(
+# pylint: disable-next=too-many-arguments
+def unreachable(
     image,
     executed,
     edges,
@@ -180,35 +248,65 @@ def infeasible(
     fetches=None,
     states=(),
     held=None,
-    fixed,
+    fixed=(),
     reads=None,
 ):
-    """``{(branch, target): why}`` of the sides of :func:`frontier` no path takes: before the
-    branch, over the executed and unrun code from ``entries``, its flag holds only the value
-    of the other side. ``stored`` are the bytes the runs may write and ``volatile`` ranges hold
-    no value; a byte of the code no run fetched patched, no unrun store may write and every
-    start state ``states`` (images of the whole address space) holds alike holds its value
-    in ``image``, a byte of ``fixed`` (the bytes the caller holds fixed, given explicitly:
-    song data is fixed only where the caller names it) its value in ``image`` or one of
-    ``states``, read direct or through an index, and any other byte any value; an
-    executed load all of whose certified addresses ``reads`` (``{pc: addresses}``) gives hold
-    such values reads theirs alone;
-    ``held`` ``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) bounds a stored byte
-    to the values it may hold, its start values among them (:func:`stored_bits`).
-    A computed jump, or a transfer whose operand is stored, goes where ``edges`` and the
-    fetched operands take it."""
-    image, stored = bytes(image), frozenset(stored)
-    args = (stored, volatile, fetches, states, held, fixed, reads)
-    sides, _, code = _code(image, executed, edges, entries, *args)
-    before = analyse(code)
+    """``{(branch, target): why}`` of the sides of :func:`frontier` no path from ``entries``
+    takes: before the branch its flag holds only the value of the other side, by the
+    value-range analysis of :mod:`.ranges` (docs/frontier.md, *Unreachable sides*)."""
+    args = (frozenset(stored), volatile, fetches, states, held, fixed, reads)
+    return _ranges_proof(bytes(image), executed, edges, entries, args)
+
+
+def unreachable_static(
+    image, starts, entries, *, edges=(), written=None, volatile=(), fetches=None
+):
+    """:func:`unreachable` over decoded code, run facts optional: ``starts`` the instruction
+    starts a decode found (they stand for the executed ones, so every side of each branch
+    among them that ``edges`` does not take is a candidate), ``edges`` the transfers known
+    besides the decoded flow (computed targets resolved, the runs' edges), ``written`` (bool
+    [65536]) the bytes known to be stored besides those the decoded stores' operands give
+    (:func:`.flow.graph.store_bytes`), such as the runs' or an indirect store's. The stored
+    set is the two together; the proof is the code's alone."""
+    image = bytes(image)
+    starts = frozenset(starts)
+    mask_ = np.zeros(0x10000, bool)
+    mask_[sorted(starts)] = True
+    stored = store_bytes(np.frombuffer(image, np.uint8), mask_, fetches)
+    if written is not None:
+        stored |= np.asarray(written, bool)
+    return unreachable(
+        image,
+        starts,
+        edges,
+        entries,
+        stored=np.flatnonzero(stored).tolist(),
+        volatile=volatile,
+        fetches=fetches,
+    )
+
+
+def _ranges_proof(image, executed, edges, entries, args):
+    """:func:`unreachable` by the value-range analysis of :mod:`.ranges`; ``args`` its
+    ``(stored, volatile, fetches, states, held, fixed, reads)``."""
+    stored, volatile, fetches, states, held, fixed, reads = args
+    _, starts, code, groups = _structure(image, executed, edges, entries, stored, fetches, states)
     out = {}
-    for f in sides:
-        flag, value = TAKEN[OPCODES[image[f.branch]][0]]
-        want = value if f.taken else 1 - value
-        got = before.get(f.branch)
-        if got is not None and not got.flags[_FLAGS.index(flag)] >> want & 1:
-            out[(f.branch, f.target)] = f"{flag} is {1 - want} before ${f.branch:04X}"
+    for sides, var, graph in groups:
+        before = analyse(
+            _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
+        )
+        for f in sides:
+            flag, value = TAKEN[OPCODES[image[f.branch]][0]]
+            want = value if f.taken else 1 - value
+            got = before.get(f.branch)
+            if got is not None and not got.flags[_FLAGS.index(flag)] >> want & 1:
+                out[(f.branch, f.target)] = _why(flag, want, f.branch)
     return out
+
+
+def _why(flag, want, branch):
+    return f"{flag} is {1 - want} before ${branch:04X}"
 
 
 # pylint: disable-next=too-many-arguments
@@ -235,14 +333,17 @@ def stored_bits(
     it, else any of them. The bounds grow from the start values until the stores leave no
     value outside them, each analysed with the stored bytes holding their bounds; a byte
     growing a second time takes the bound the stores give with every stored byte any value.
-    The other arguments are :func:`infeasible`'s, whose ``held`` the result is."""
+    The other arguments are :func:`unreachable`'s, whose ``held`` the result is."""
     image, stored = bytes(image), frozenset(stored)
     keep = sorted(a for a in stored if oracles.held(a, volatile))
     start = _start_values(image, states, keep)
 
     def step(held):
-        args = (stored, volatile, fetches, states, held, fixed, reads)
-        _, starts, code = _code(image, executed, edges, entries, *args)
+        _, starts, code_bytes, groups = _structure(
+            image, executed, edges, entries, stored, fetches, states, per_side=False
+        )
+        _, var, graph = groups[0]
+        code = _code(image, starts, code_bytes, var, graph, volatile, states, held, fixed, reads)
         got = dict(start)
         for value, at in _stores(code, analyse(code, False), starts, keep, writes or {}):
             for a in at:
@@ -804,3 +905,6 @@ def _least(members, cells):
         if members & ~rest == 0:
             chosen.remove(i)
     return chosen
+
+
+# --- the code-only proof: flags and register value sets over the code's structure ---------

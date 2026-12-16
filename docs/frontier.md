@@ -21,30 +21,51 @@ fetched. Elsewhere the image's bytes hold.
 The walk decodes only. It analyses no values and runs nothing, so it is deterministic and
 takes time in proportion to the code.
 
-## Infeasible sides
+## Unreachable sides
 
-`infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed, reads=None)` gives `{(branch, target): why}` for the frontier
-sides that no path from `entries` takes. `fixed` has no default: the caller always states
-the bytes it holds fixed.
+`unreachable(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
+states=(), held=None, fixed=(), reads=None)` gives `{(branch, target): why}` for the frontier
+sides that no path from `entries` takes: before the branch, the flag the side needs holds
+only the other value. `why` names the flag and its value. A side whose flag the proof leaves
+open is not proven either way.
 
-The proof runs the value-set analysis of `cloudchaymber.ranges` over the executed and unrun
-code. Its inputs:
+The proof runs over the executed and unrun code (each frontier side's `unrun`):
 
 - Every byte of the code (each executed and unrun instruction's bytes, operands included)
   that does not vary, outside the stack page and the `volatile` ranges, holds its value in
   the image. A code byte varies where it is in `stored`, where the runs fetched it patched
   (`fetches`), where a store of the unrun code may write it (at its operand's address,
   through an index any of the 256 bytes from it), or where its value differs between the
-  image and the other start states `states` (init varies it). A varying byte holds any
-  value, so a side its test decides is not proven.
+  image and the other start states `states` (init varies it). For one side's proof an unrun
+  store counts only where a path not taking that side reaches it: unrun code is entered only
+  through frontier sides, so a store only that side's unrun code holds runs after the side
+  is taken and cannot make it taken. Every unrun store counts for every side where that is
+  unclear: another side's unrun code holds an indirect jump or a varying byte, or the stores
+  may write an opcode or a transfer's operand. `stored_bits` counts every unrun store. A
+  varying byte holds any value, so a side its test decides is not proven, and a varying opcode is each form the
+  runs fetched there, or any instruction.
+- A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
+  record. A branch whose offset is stored goes to the targets of its fetched offsets.
+- Each `JSR` is a call returning past it.
+
+`unreachable_static(image, starts, entries, *, edges=(), written=None, volatile=(),
+fetches=None)` is the proof over decoded code, with no runs and nothing held: `starts` are the
+instruction starts a decode found and stand for the executed ones, so every side of each of
+their branches that `edges` does not take is a candidate. `edges` are the transfers known
+besides the decoded flow (computed targets resolved, the runs' edges). The stored set is
+declared, not assumed: the bytes the decoded stores' operands give
+(`flow.graph.store_bytes`: absolute and zero-page operands, the 256 bytes from an indexed
+base) and the bool mask `written` (the runs' stores, an indirect store's targets).
+
+### The value-range proof
+
+The proof is the value-set analysis of `cloudchaymber.ranges`. With no `held`, `fixed` or
+`reads` (the default) only the code decides a side, as deity-informant's docs/stack.md
+defines unreachable; with them, it also holds those bytes to their values:
+
 - Each byte of `fixed` holds a value it has in the image or in one of `states`
   (`unstored(image, states, stored, volatile, *, only)`). A side is proven only where every
   combination fixes its flag. Any other byte, song data among them, holds any value.
-- `fixed` names the bytes outside the code that the proof holds constant, typically the
-  bytes init leaves that play never stores. Song data varies: a side its test decides is
-  proven only where the caller names its bytes in `fixed`. `fixed=()` holds the code's bytes
-  alone.
 - A load through an index reads the values of the bytes its index's values reach, so a read
   of fixed data depends only on its index. A called routine keeps the registers its body
   never writes (`flow.graph.callee_writes`).
@@ -56,19 +77,14 @@ code. Its inputs:
   or zero page, through an index the bytes its index's values reach, and an immediate whose
   operand byte it is. Where a store on every path to the load wrote it, the load reads the
   value stored.
-- A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
-  record. A branch whose offset is stored goes to the targets of its fetched offsets.
 - Branch edges refine the flags, so a test's fall-through fixes its flag for the next test.
 - An immediate operand, a set bit and a compare of a bounded register each fix the flag they
   set.
 
-A side is infeasible where the flag it needs holds only the other value before the branch.
-`why` names the flag and its value. A side whose flag the analysis leaves open is not proven
-either way.
-
-The proof holds relative to the start states' values of the code and `fixed`, `held`, and
-the targets in `edges` and the fetched offsets. Code that a state reaches through a target
-the runs never took, or with a data byte the runs never store changed, is outside it.
+Such a side depends on the data values given: it is untaken relative to the start states'
+values of the code and `fixed`, `held`, and the targets in `edges` and the fetched offsets.
+Code that a state reaches through a target the runs never took, or with a data byte the
+runs never store changed, is outside it.
 
 ## Stored bits
 
@@ -76,8 +92,8 @@ the runs never took, or with a data byte the runs never store changed, is outsid
 states=(), fixed, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
 `stored` outside the stack page and the `volatile` ranges: the value it holds in the image
 where every start state holds it too (else any value, since init varies it), and those each
-store may leave in it. It is `infeasible`'s `held`; its other
-arguments are `infeasible`'s, `fixed` required as there.
+store may leave in it. It is `unreachable`'s `held`; its other
+arguments are `unreachable`'s, `fixed` required here.
 
 - A store's values are its stored byte (`S`) by the value-set analysis of `ranges` before
   it: a register's values for `STA`/`STX`/`STY`, `A & X` for `SAX`, the operation's image of
@@ -95,7 +111,7 @@ arguments are `infeasible`'s, `fixed` required as there.
   the rounds, the result is inductive: from bytes within it, no store leaves a byte outside
   it.
 
-Never-stored bytes have no entry: `infeasible` holds the code's that do not vary to their
+Never-stored bytes have no entry: `unreachable` holds the code's that do not vary to their
 image values, those of `fixed` to their start values and the others to any value.
 
 ## Needed bits

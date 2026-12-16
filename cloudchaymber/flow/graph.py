@@ -20,6 +20,7 @@ from .semantics import of, role
 RETURNS = ("rts", "rti")
 
 __all__ = [
+    "COPY",
     "LEN",
     "STOPS",
     "Graph",
@@ -28,10 +29,13 @@ __all__ = [
     "callee_writes",
     "control_dependence",
     "control_operands",
+    "copies",
+    "inductions",
     "instruction_bytes",
     "is_jump",
     "operand",
     "return_edges",
+    "store_bytes",
     "stored_first",
     "successors",
 ]
@@ -43,6 +47,7 @@ _EXIT = frozenset((0x00, 0x40, 0x60, 0x6C)) | _JAM
 _JMP, _JSR, _RTS = 0x4C, 0x20, 0x60
 #: Opcodes after which control never reaches the next instruction: the exits and ``JMP``.
 STOPS = _EXIT | {_JMP}
+_SPANS = {"abs": 1, "zp": 1, "absx": 0x100, "absy": 0x100, "zpx": 0x100, "zpy": 0x100}
 _CONTROL = np.array([isa.is_branch(op) or op in (_JMP, _JSR, 0x6C) for op in range(256)])
 
 
@@ -333,7 +338,7 @@ def _returns(g, jumps):
 def callee_writes(g):
     """``{callee: registers}`` of ``g``'s calls: the indexes (A 0, X 1, Y 2) of the registers
     an instruction its body reaches, or a callee it calls, may write; an instruction of
-    unknown opcode any."""
+    unknown opcode, or a node with no forms, any."""
     body = {}
     for f in {f for callees, _ in g.calls.values() for f in callees}:
         seen, todo, regs, inner = {f}, [f], set(), set()
@@ -343,7 +348,7 @@ def callee_writes(g):
                 inner.update(g.calls[pc][0])
                 nxt = [g.calls[pc][1]]
             else:
-                for mn, mode, _ in g.forms.get(pc, ()):
+                for mn, mode, _ in g.forms.get(pc) or (("?", None, None),):
                     w = "AXY" if mn == "?" else of(mn, mode).writes
                     regs |= {i for i, r in enumerate("AXY") if r in w}
                 nxt = g.succ.get(pc, ())
@@ -399,12 +404,14 @@ class UnionFind:
         return dict(out)
 
 
-def successors(m, a):
+def successors(m, a, op=None):
     """``([(kind, target)], jump_target, callee)`` static flow of the instruction at ``a`` of
     the 64K image ``m``, kinds those of :func:`.vsa.step`: a branch goes to its ``FALLTHRU``
     and ``TAKEN`` targets, ``JMP abs`` to its target, ``JSR`` and the others to the next
-    instruction (``JSR`` naming its callee); an exit has none."""
-    op = int(m[a])
+    instruction (``JSR`` naming its callee); an exit has none. ``op`` decodes the
+    instruction as that opcode in place of ``m[a]`` (a self-modified opcode's form), its
+    operand still ``m``'s bytes."""
+    op = int(m[a]) if op is None else int(op)
     nxt = (a + int(LEN[op])) & 0xFFFF
     lo = int(m[(a + 1) & 0xFFFF])
     word = lo | int(m[(a + 2) & 0xFFFF]) << 8
@@ -454,6 +461,114 @@ def instruction_bytes(mem, starts, fetches=None):
     for p in fetched:
         for op in set(fetches[p]):
             out[(p + np.arange(LEN[op])) & 0xFFFF] = True
+    return out
+
+
+def store_bytes(mem, starts, fetches=None):
+    """bool [65536]: the bytes the stores and read-modify-writes among the instructions
+    starting where ``starts`` is set may write, by their operands in ``mem``: an absolute or
+    zero-page operand's byte, through an index the 256 bytes from its base (zero page
+    wrapping in the zero page). Each opcode ``fetches`` holds at a start counts too, else the
+    one ``mem`` holds. Indirect, stack and unstable (``SHA``, ``SHX``, ``SHY``, ``TAS``) stores
+    are not counted: their operand does not give their addresses."""
+    m = _bytes(mem)
+    out = np.zeros(0x10000, bool)
+    for p in np.flatnonzero(starts).tolist():
+        for op in set((fetches or {}).get(p) or (int(m[p]),)):
+            r = role(op)
+            if not r.stores or r.stack is not None or r.wild or r.mode not in _SPANS:
+                continue
+            lo = int(m[(p + 1) & 0xFFFF])
+            base = lo if r.mode.startswith("zp") else lo | int(m[(p + 2) & 0xFFFF]) << 8
+            wrap = 0xFF if r.mode.startswith("zp") else 0xFFFF
+            out[(base + np.arange(_SPANS[r.mode])) & wrap] = True
+    return out
+
+
+#: The fewest instructions of a straight run whose copies :func:`copies` pairs.
+COPY = 4
+_REGS = ("A", "X", "Y")
+_TESTED = ("N", "Z", "C")
+_INDEX_REG = {"absx": "X", "zpx": "X", "absy": "Y", "zpy": "Y"}
+
+
+def copies(graph, mem, keys, size=COPY):
+    """``{key: [key]}``: the sites ``keys`` (``(pc, store)``) whose instructions are copies, at
+    one place of straight runs (:meth:`Graph.block`) of the same opcodes in ``mem`` (of at
+    least ``size`` instructions) and one store kind, each with every copy of it."""
+    sig = collections.defaultdict(list)
+    for k in keys:
+        pc = k[0]
+        block = graph.block(pc)
+        if len(block) >= size and pc in block:
+            ops = tuple(mem[a] for a in block)
+            sig[(ops, block.index(pc), k[1])].append(k)
+    return {k: ks for ks in sig.values() if len(ks) > 1 for k in ks}
+
+
+def inductions(P):  # pylint: disable=too-many-locals
+    """``{(pc, store): (lo, hi)}``: the indexed accesses of program ``P`` (docs/flow.md,
+    *Programs*, with reaching definitions) whose index is a loop induction the code bounds:
+    stepped by constants around a cycle from immediates, its exit tested on it; with the
+    facts' index range (``P.f.bases``)."""
+    deps = {}
+    for pc, forms in P.insn.items():
+        v = forms[0]
+        for o, ins in v["defs"].items():
+            if o in _REGS:
+                deps[P.ids[(pc, o)]] = (v, [s for x in ins if x in _REGS for s in P.reach(pc, x)])
+    step = {
+        d
+        for d, (v, _) in deps.items()
+        if role(v["op"]).value in ("step", "move", "arith") and v["mode"] in ("impl", "imm", "acc")
+    }
+
+    def ring(d):
+        seen, todo, cyc = {d}, [d], False
+        while todo:
+            for s in deps.get(todo.pop(), (None, []))[1]:
+                cyc |= s == d
+                if s in step and s not in seen:
+                    seen.add(s)
+                    todo.append(s)
+        return seen, cyc
+
+    def imm(d):
+        pc = P.defs[d][0]
+        return pc is not None and not isinstance(pc, tuple) and P.insn[pc][0]["mode"] == "imm"
+
+    rings = {d: ring(d) for d in step}
+    ind = {d for d, (_, cyc) in rings.items() if cyc}
+
+    def started(d):
+        return all(s in step or imm(s) for x in rings[d][0] for s in deps.get(x, (None, []))[1])
+
+    tests = []
+    for pc, forms in P.insn.items():
+        if forms[0]["mode"] != "rel":
+            continue
+        for fl in _TESTED:
+            for s in P.reach(pc, fl):
+                q = P.defs[s][0]
+                if q is None or isinstance(q, tuple):
+                    continue
+                w = P.insn[q][0]
+                if role(w["op"]).compares and w["mode"] != "imm":
+                    continue
+                own = {P.ids.get((q, r)) for r in _REGS}
+                tests.append(
+                    own | {x for r in _REGS if r in w["defs"].get(fl, ()) for x in P.reach(q, r)}
+                )
+    bounded = {d for d in ind if started(d) and any(t & rings[d][0] for t in tests)}
+    out = {}
+    for (pc, store, _), pairs in P.f.bases.items():
+        if pc not in P.insn or P.insn[pc][0]["mode"] not in _INDEX_REG:
+            continue
+        ds = frozenset(P.reach(pc, _INDEX_REG[P.insn[pc][0]["mode"]]))
+        if any(d in bounded for d in ds) and all(d in bounded or imm(d) for d in ds):
+            ix = [x for _, x in pairs]
+            lo, hi = out.get((pc, store), (min(ix), max(ix)))
+            out[(pc, store)] = (min(lo, *ix), max(hi, *ix))
     return out
 
 
