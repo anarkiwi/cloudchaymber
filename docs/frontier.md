@@ -23,28 +23,33 @@ takes time in proportion to the code.
 
 ## Infeasible sides
 
-`infeasible(image, executed, edges, entries, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed=None, reads=None)` gives `{(branch, target): why}` for the
-frontier sides that no path from `entries` takes.
+`infeasible(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
+states=(), held=None, fixed, reads=None)` gives `{(branch, target): why}` for the frontier
+sides that no path from `entries` takes. `fixed` has no default: the caller always states
+the bytes it holds fixed.
 
 The proof runs the value-set analysis of `cloudchaymber.ranges` over the executed and unrun
 code. Its inputs:
 
-- Every byte not in `stored`, outside the stack page and the `volatile` ranges, holds a value
-  it has in the image or in one of the other start states `states` (`unstored`): code, data
-  such as song tables, and the bytes init leaves that play never stores. A byte whose values
-  differ between the start states holds any of them, so a side is proven only where every
-  combination fixes its flag: the bits it tests may not differ between the states.
+- Every byte of the code (each executed and unrun instruction's bytes, operands included)
+  and of `fixed`, not in `stored`, outside the stack page and the `volatile` ranges, holds a
+  value it has in the image or in one of the other start states `states`
+  (`unstored(image, states, stored, volatile, *, only)`, `only` the code and `fixed`). Any
+  other byte holds any value. A byte whose values differ between the start states holds any
+  of them, so a side is proven only where every combination fixes its flag: the bits it
+  tests may not differ between the states.
+- `fixed` names the bytes outside the code that the proof holds constant, typically the
+  bytes init leaves that play never stores. Song data varies: a side its test decides is
+  proven only where the caller names its bytes in `fixed`. `fixed=()` holds the code's bytes
+  alone.
 - A load through an index reads the values of the bytes its index's values reach, so a read
-  of unstored data depends only on its index. A called routine keeps the registers its body
+  of fixed data depends only on its index. A called routine keeps the registers its body
   never writes (`flow.graph.callee_writes`).
-- `fixed`, where given, limits the bytes holding their start values to the code's and its
-  own: any other byte, song data among them, holds any value.
 - `reads` (`{pc: addresses}`) gives each executed load the addresses the certified runs read:
   where every one holds the proof's values the load reads theirs alone.
 - `held` bounds a stored byte to the values its stores may leave (each a `ByteSet`, the start
   values among them, as `stored_bits` gives them): its fixed bits are constants of the proof
-  as an unstored byte's are. An immediate whose operand byte is stored reads that byte's
+  as a fixed byte's are. An immediate whose operand byte is stored reads that byte's
   values.
 - A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
   record. A branch whose offset is stored goes to the targets of its fetched offsets.
@@ -56,17 +61,17 @@ A side is infeasible where the flag it needs holds only the other value before t
 `why` names the flag and its value. A side whose flag the analysis leaves open is not proven
 either way.
 
-The proof holds relative to the start states' unstored bytes, `held`, and the targets in
-`edges` and the fetched offsets. Code that a state reaches through a target the runs never
-took, or with a data byte the runs never store changed, is outside it.
+The proof holds relative to the start states' values of the code and `fixed`, `held`, and
+the targets in `edges` and the fetched offsets. Code that a state reaches through a target
+the runs never took, or with a data byte the runs never store changed, is outside it.
 
 ## Stored bits
 
 `stored_bits(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), fixed=None, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
+states=(), fixed, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
 `stored` outside the stack page and the `volatile` ranges: the values it holds in the start
 states and those each store may leave in it. It is `infeasible`'s `held`; its other
-arguments are `infeasible`'s.
+arguments are `infeasible`'s, `fixed` required as there.
 
 - A store's values are its stored byte (`S`) by the value-set analysis of `ranges` before
   it: a register's values for `STA`/`STX`/`STY`, `A & X` for `SAX`, the operation's image of
@@ -84,7 +89,8 @@ arguments are `infeasible`'s.
   the rounds, the result is inductive: from bytes within it, no store leaves a byte outside
   it.
 
-Never-stored bytes have no entry: `infeasible` already holds them to their start values.
+Never-stored bytes have no entry: `infeasible` holds those of the code and `fixed` to their
+start values and the others to any value.
 
 ## Needed bits
 
