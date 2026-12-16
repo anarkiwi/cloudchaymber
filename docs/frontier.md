@@ -49,8 +49,10 @@ code. Its inputs:
   where every one holds the proof's values the load reads theirs alone.
 - `held` bounds a stored byte to the values its stores may leave (each a `ByteSet`, the start
   values among them, as `stored_bits` gives them): its fixed bits are constants of the proof
-  as a fixed byte's are. An immediate whose operand byte is stored reads that byte's
-  values.
+  as a fixed byte's are. Every load of it at a fixed address reads those values: absolute
+  or zero page, through an index the bytes its index's values reach, and an immediate whose
+  operand byte it is. Where a store on every path to the load wrote it, the load reads the
+  value stored.
 - A computed jump, and a jump or call whose operand is stored, goes to the targets `edges`
   record. A branch whose offset is stored goes to the targets of its fetched offsets.
 - Branch edges refine the flags, so a test's fall-through fixes its flag for the next test.
