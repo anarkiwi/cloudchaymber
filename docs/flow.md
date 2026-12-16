@@ -140,8 +140,8 @@ successor)`, `exit` per callee and `stats`, the steps per node.
 
 The clients (all but the first in deity-informant):
 
-- **Code ranges and value flow** (`ranges`): forward over `of_lift` or `of_facts` with
-  `RegState`, calls by summaries, branch edges refined (a table load's rows narrow its index),
+- **Code ranges and value flow** (`ranges`): forward over `of_lift`, or over
+  `Code(P.graph.called(), memory.Facts(P))` for the runs, with `RegState`, calls by summaries, branch edges refined (a table load's rows narrow its index),
   orphans knowing nothing (`analyse(code, orphans=False)`: no state, as `frontier.stored_bits`
   uses it to count only code a path reaches).
 - **Reaching definitions** (`extents.Program`): forward `Bits` in `rpo` over the facts' graph,
@@ -167,8 +167,8 @@ observed)` lists the sites a run indexes outside their code range.
 
 ## Programs
 
-`Graph.of_facts`, `memory.Facts`, `memory.operand_values`, `memory.stored_values`,
-`memory.held_values` and `ranges.of_facts` read a program's certified runs from an object `P`
+`Graph.of_facts`, `memory.Facts`, `memory.operand_values`, `memory.stored_values` and
+`memory.held_values` read a program's certified runs from an object `P`
 holding:
 
 | Attribute | What it holds |
@@ -182,6 +182,6 @@ holding:
 | `accesses(pc)` | `[(slot, store, addresses)]`: each data access slot of an instruction |
 | `f.cells`, `f.fetches` | per stored address the values it holds, and per stored code byte the values it is fetched with |
 | `f.states`, `f.state_slots` | per start state `{(pc, store): addresses}` of the last slot, and per slot `{(pc, store, i): addresses}` (None where the facts keep none) |
-| `graph` | `Graph.of_facts(P)`, for `ranges.of_facts` |
+| `graph` | `Graph.of_facts(P)` |
 
 deity-informant's `extents.Program` is one; `tests/runs.py` records one from concrete runs.

@@ -15,18 +15,17 @@ from .flow import lattice as L
 from .flow import memory as oracles
 from .flow import semantics as S
 from .flow.graph import Graph, branch_target
+from .flow.memory import INDEXED
 from .flow.semantics import of
 from .flow.solve import Summaries, solve
 
-__all__ = ["Code", "Range", "analyse", "index_ranges", "of_facts", "of_lift", "solved"]
+__all__ = ["Code", "Range", "analyse", "index_ranges", "of_lift", "solved"]
 
 BYTES = L.ByteSet
 FULL = BYTES.top
 NAMES = ("A", "X", "Y")
 IX = {"A": 0, "X": 1, "Y": 2}
 DEPTH = 16
-#: The index register of each indexed mode.
-INDEXED = {"absx": 1, "zpx": 1, "absy": 2, "zpy": 2}
 #: The flag each branch tests, by its P-Code register.
 FLAGS = {8: "C", 9: "Z", 14: "N", 13: "V"}
 BRANCH = S.BRANCH_FLAGS
@@ -972,10 +971,3 @@ def of_lift(
     and the ``volatile`` ranges its memory oracle."""
     graph, consts = Graph.of_lift(image_, starts, constant, jumps, sets, funcs, entries)
     return Code(graph, oracles.CodeOnly(consts, volatile))
-
-
-def of_facts(P):
-    """:class:`Code` of the value flow of the certified runs
-    program ``P`` (docs/flow.md, *Programs*): its graph ``P.graph`` with its calls
-    (:meth:`.flow.graph.Graph.called`), each memory operand its values in the runs."""
-    return Code(P.graph.called(), oracles.Facts(P))
