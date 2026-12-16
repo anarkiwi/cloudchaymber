@@ -16,6 +16,7 @@ from .semantics import of
 
 __all__ = ["CodeOnly", "Facts", "check", "held", "held_values", "operand_values", "stored_values"]
 
+#: The index register of each indexed mode.
 INDEXED = {"absx": 1, "zpx": 1, "absy": 2, "zpy": 2}
 
 

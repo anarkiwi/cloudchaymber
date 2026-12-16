@@ -17,9 +17,10 @@ from .flow.lattice import ByteSet
 from .flow import memory as oracles
 from .flow import semantics as S
 from .flow.graph import Graph, callee_writes
+from .flow.memory import INDEXED
 from .flow.semantics import of
 from .isa import OPCODES, length, s8
-from .ranges import INDEXED, Code, _operand, _Op, _registers, analyse
+from .ranges import Code, _operand, _Op, _registers, analyse
 
 __all__ = [
     "Frontier",

@@ -1,6 +1,7 @@
 """Index ranges (``cloudchaymber.ranges``): the bytes each indexed instruction's index may
-hold, by the code alone (``of_lift``) and in recorded runs (``of_facts``), over loops, masks,
-values related through a shared root, stored cells, the stack, calls and strides."""
+hold, by the code alone (``of_lift``) and in recorded runs (a :class:`.flow.memory.Facts`
+oracle), over loops, masks, values related through a shared root, stored cells, the stack, calls
+and strides."""
 
 import pickle
 import sys
@@ -12,6 +13,7 @@ from asm import assemble
 from runs import lift_args, recorded
 
 from cloudchaymber import ranges
+from cloudchaymber.flow import memory
 
 #: Test programs, each entered at ``play``; ``cnt`` and ``tmp`` are the bytes play writes.
 PROGS = {
@@ -196,11 +198,15 @@ WANT = {
 }
 
 
+def _runs(P):
+    return ranges.Code(P.graph.called(), memory.Facts(P))
+
+
 def _ranges(name):
     img, labels = assemble(PROGS[name])
     writes = [labels[k] for k in ("cnt", "tmp") if k in labels]
     code = ranges.index_ranges(ranges.of_lift(*lift_args(img, [labels["play"]], writes)))
-    runs = ranges.index_ranges(ranges.of_facts(recorded(img, [(labels["play"], 0)] * 6)))
+    runs = ranges.index_ranges(_runs(recorded(img, [(labels["play"], 0)] * 6)))
     return code, runs
 
 
@@ -246,7 +252,7 @@ def test_a_patched_jump_s_targets_keep_the_values_reaching_each():
     jump, one, two = labels["jump"], labels["one"], labels["two"]
     args = lift_args(img, [labels["play"]], [labels["cnt"], jump + 1], {jump: [one, two]})
     code = ranges.index_ranges(ranges.of_lift(*args))
-    runs = ranges.index_ranges(ranges.of_facts(recorded(img, [(labels["play"], 0)] * 4)))
+    runs = ranges.index_ranges(_runs(recorded(img, [(labels["play"], 0)] * 4)))
     want = {labels["pick"]: (0, 1), one + 2: (2,), two + 2: (3,)}
     assert {pc: r.values for pc, r in code.items()} == want
     assert {pc: r.values for pc, r in runs.items()} == want
