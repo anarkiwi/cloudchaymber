@@ -273,3 +273,58 @@ def test_the_bench_checks_each_recorded_result(tmp_path, capsys):
     assert bench_ranges.main([str(right)]) == 0
     assert bench_ranges.main([str(right), str(wrong)]) == 1
     assert "DIFFERS" in capsys.readouterr().out
+
+
+def _held(name, cnt):
+    """A fresh :class:`ranges.Code` of program ``name`` by the code alone, its ``cnt`` byte
+    holding the bytes ``cnt`` (a :class:`.flow.lattice.ByteSet`), and ``cnt``'s address."""
+    img, labels = assemble(PROGS[name])
+    args = lift_args(img, [labels["play"]], [labels["cnt"]])
+    graph, consts = ranges.Graph.of_lift(*args)
+    return ranges.Code(graph, memory.CodeOnly(consts, (), {labels["cnt"]: cnt}))
+
+
+def _cold():
+    ranges._MEMOS.clear()  # pylint: disable=protected-access
+    ranges._GRAPHS.clear()  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("name", ["unbounded", "mask", "sum", "call"])
+def test_analyses_of_one_graph_with_other_oracles_are_each_a_cold_analysis(name):
+    """Codes over equal graphs share their transfers, yet each analysis is the one it makes
+    from cold caches: the bytes the oracle gives a load reach the result."""
+    holds = (1 << 5, 0b1111, 1 << 200 | 1, 1 << 9)
+    cold = []
+    for cnt in holds:
+        _cold()
+        cold.append(ranges.analyse(_held(name, cnt)))
+    _cold()
+    warm = [ranges.analyse(_held(name, cnt)) for cnt in holds]
+    assert warm == cold
+    ranged = [ranges.index_ranges(_held(name, c), w) for c, w in zip(holds, warm)]
+    assert len({tuple(r.values for r in got.values()) for got in ranged}) > 1
+
+
+def test_an_equal_code_is_analysed_without_a_transfer(monkeypatch):
+    """A second analysis of an equal code (a new graph and oracle) transfers no instruction
+    again; one whose oracle gives a load other bytes transfers the instructions after it."""
+    _cold()
+    ranges.analyse(_held("unbounded", 1 << 5))
+    made = []
+    applied = ranges._applied  # pylint: disable=protected-access
+    monkeypatch.setattr(
+        ranges, "_applied", lambda s, o, code: made.append(o.pc) or applied(s, o, code)
+    )
+    ranges.analyse(_held("unbounded", 1 << 5))
+    assert not made
+    ranges.analyse(_held("unbounded", 1 << 6))
+    assert made
+
+
+def test_a_pickled_code_holds_no_memo_and_analyses_alike():
+    code = _held("mask", 0xFF)
+    got = ranges.analyse(code)
+    assert "memo" in vars(code)
+    back = pickle.loads(pickle.dumps(code))
+    assert "memo" not in vars(back) and "oracle" not in vars(back)
+    assert ranges.analyse(back) == got

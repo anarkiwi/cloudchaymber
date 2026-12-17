@@ -81,6 +81,11 @@ each table against a concrete run of the opcode's P-Code. `semantics.member_imag
 sets, k)` gives in one evaluation the output's values per member of input `k`'s set held alone:
 a value related through a shared root takes one image per root byte, and `ranges` keeps each
 byte's image per opcode, output, input and the other inputs' sets, across roots and calls.
+`ranges` also keeps, per graph (the last `ranges.MEMOS` graphs, equal graphs one), each
+transfer, edge refinement, join and related output by its input states, each state named by an
+int equal states share: analyses of one graph whose oracles differ, as `frontier.stored_bits`'
+rounds and `frontier.unreachable`'s groups are, redo only what the difference reaches, with
+results equal to a cold analysis'.
 `tools/bench_ranges.py` times `index_ranges` on recorded `(code, IN, ranges)` pickles from cold
 caches and checks each result is the recorded one.
 
