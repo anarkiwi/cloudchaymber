@@ -121,12 +121,17 @@ def frontier(image, executed, edges, fetches=None):
     return out
 
 
-def _structure(image, executed, edges, entries, stored, fetches, states, *, per_side=True):
+# pylint: disable-next=too-many-arguments
+def _structure(
+    image, executed, edges, entries, stored, fetches, states, *, per_side=True, only=None
+):
     """``(sides, starts, code, groups)``: the frontier of ``image``, its executed and unrun
     instruction starts and their bytes, and ``[(sides, var, graph)]``: the sides that share
     the bytes that vary for their proof (:func:`_variable`, :func:`_side_writes`) and the
     :class:`.flow.graph.Graph` over the starts from ``entries`` with those bytes varying.
-    Without ``per_side``, one group whose bytes vary for every side."""
+    Without ``per_side``, one group whose bytes vary for every side. With ``only`` (a set of
+    ``(branch, target)``), the groups hold only those sides, their bytes still varying for
+    every side's unrun stores."""
     sides = frontier(image, executed, edges, fetches)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
@@ -138,7 +143,8 @@ def _structure(image, executed, edges, entries, stored, fetches, states, *, per_
         extra = {f: every for f in sides}
     by = {}
     for f in sides:
-        by.setdefault(extra[f], []).append(f)
+        if only is None or (f.branch, f.target) in only:
+            by.setdefault(extra[f], []).append(f)
     groups = []
     for more, fs in list(by.items()) or [(frozenset(), [])]:
         var = base | more
@@ -250,12 +256,14 @@ def unreachable(
     held=None,
     fixed=(),
     reads=None,
+    only=None,
 ):
     """``{(branch, target): why}`` of the sides of :func:`frontier` no path from ``entries``
     takes: before the branch its flag holds only the value of the other side, by the
-    value-range analysis of :mod:`.ranges` (docs/frontier.md, *Unreachable sides*)."""
+    value-range analysis of :mod:`.ranges` (docs/frontier.md, *Unreachable sides*); with
+    ``only`` (``(branch, target)`` pairs), of those sides alone."""
     args = (frozenset(stored), volatile, fetches, states, held, fixed, reads)
-    return _ranges_proof(bytes(image), executed, edges, entries, args)
+    return _ranges_proof(bytes(image), executed, edges, entries, args, only)
 
 
 def unreachable_static(
@@ -286,13 +294,17 @@ def unreachable_static(
     )
 
 
-def _ranges_proof(image, executed, edges, entries, args):
+def _ranges_proof(image, executed, edges, entries, args, only=None):
     """:func:`unreachable` by the value-range analysis of :mod:`.ranges`; ``args`` its
     ``(stored, volatile, fetches, states, held, fixed, reads)``."""
     stored, volatile, fetches, states, held, fixed, reads = args
-    _, starts, code, groups = _structure(image, executed, edges, entries, stored, fetches, states)
+    _, starts, code, groups = _structure(
+        image, executed, edges, entries, stored, fetches, states, only=only
+    )
     out = {}
     for sides, var, graph in groups:
+        if not sides:
+            continue
         before = analyse(
             _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
         )

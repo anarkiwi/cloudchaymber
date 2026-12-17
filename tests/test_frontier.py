@@ -157,6 +157,20 @@ c:      RTS
     }
 
 
+def test_unreachable_of_only_the_sides_asked_for():
+    """With ``only`` the proof covers those sides alone, each as it does among all of them;
+    with none asked for it proves nothing."""
+    img, lab, executed, edges, P = _run()
+    stored = set(P.stored) | {0xFB, 0xFC, 0xFD}
+    args = (img, executed, edges, [lab["play"]])
+    every = F.unreachable(*args, stored=stored, fixed=())
+    sides = {(f.branch, f.target) for f in F.frontier(img, executed, edges)}
+    for side in sides:
+        got = F.unreachable(*args, stored=stored, fixed=(), only={side})
+        assert got == {k: v for k, v in every.items() if k == side}
+    assert not F.unreachable(*args, stored=stored, fixed=(), only=set())
+
+
 #: A routine called once per voice index tests a bit of its voice's byte of a table play never
 #: stores; the byte between the voices has the bit set, so only the index's values fix it.
 VOICES = """

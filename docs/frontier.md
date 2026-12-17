@@ -24,8 +24,8 @@ takes time in proportion to the code.
 ## Unreachable sides
 
 `unreachable(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed=(), reads=None)` gives `{(branch, target): why}` for the frontier
-sides that no path from `entries` takes: before the branch, the flag the side needs holds
+states=(), held=None, fixed=(), reads=None, only=None)` gives `{(branch, target): why}` for
+the frontier sides (those of `only` where given) that no path from `entries` takes: before the branch, the flag the side needs holds
 only the other value. `why` names the flag and its value. A side whose flag the proof leaves
 open is not proven either way.
 
