@@ -23,7 +23,7 @@ def _cold():
     # pylint: disable-next=protected-access
     for cached in (ranges._image, ranges._related, semantics._image):
         cached.cache_clear()  # pylint: disable=no-member
-    for name in ("_IMAGES", "_OUTS"):
+    for name in ("_IMAGES", "_OUTS", "_MEMOS", "_GRAPHS"):
         getattr(ranges, name, {}).clear()
 
 

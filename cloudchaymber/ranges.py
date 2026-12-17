@@ -7,8 +7,10 @@ edges by the flag's preimages, its loads read through a memory oracle (:mod:`.fl
 
 from __future__ import annotations
 
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import NamedTuple
 
 from .flow import lattice as L
@@ -244,6 +246,111 @@ class Code:
     def unknown_d(self):
         """The decimal flag's values where nothing is known of it."""
         return BOTH if self.decimal else 1
+
+    def __getstate__(self):
+        """The code without its :attr:`memo` and :attr:`oracle`, which are remade."""
+        return {k: v for k, v in self.__dict__.items() if k not in ("memo", "oracle")}
+
+    @cached_property
+    def memo(self):
+        """The :class:`_Memo` of every code over an equal graph."""
+        return _memo(self.graph)
+
+    @cached_property
+    def oracle(self):
+        """What a transfer reads of the memory oracle besides a load's byte: its ``volatile``
+        ranges, and the oracle itself where it holds rows or stores."""
+        m = self.memory
+        return m.volatile, m if m.rows or m.stores else None
+
+
+class _Memo:
+    """The transfers, edge refinements and joins made over one graph, each by the token of
+    its input states (:meth:`key`), so that analyses of one graph with oracles that differ redo
+    only what the difference reaches."""
+
+    def __init__(self):
+        self.done, self._pins, self._tokens = {}, {}, {}
+
+    def _pinned(self, x, make):
+        """``make(x)``, made once per object ``x`` (kept, so that its id is not reused)."""
+        got = self._pins.get(id(x))
+        if got is None or got[0] is not x:
+            got = self._pins[id(x)] = (x, make(x))
+        return got[1]
+
+    def _token(self, key):
+        """The int naming hashable ``key``: equal keys one int."""
+        return self._tokens.setdefault(key, len(self._tokens))
+
+    def frozen(self, d):
+        """The token of dict ``d``'s items, made once per dict."""
+        return self._pinned(d, lambda d: self._token(frozenset(d.items())))
+
+    def _links(self, links):
+        return self._token(frozenset((k, r, self.frozen(e)) for k, (r, e) in links.items()))
+
+    def _state(self, s):
+        return self._token(
+            (
+                s.regs,
+                s.why,
+                s.rel,
+                s.d,
+                s.fsrc,
+                s.stack,
+                self.frozen(s.mem),
+                s.src,
+                self.frozen(s.links[0]),
+                self._pinned(s.links[1], self._links),
+            )
+        )
+
+    def key(self, s):
+        """The token of :class:`State` ``s``, equal states one token (None for None)."""
+        return None if s is None else self._pinned(s, self._state)
+
+    def get(self, key, make):
+        """The value of ``key``, made by ``make()`` once."""
+        got = self.done.get(key, self)
+        if got is self:
+            got = self.done[key] = make()
+        return got
+
+    def join(self, a, b):
+        """:meth:`RegState.join` of ``a`` and ``b``."""
+        return self.get(("join", self.key(a), self.key(b)), lambda: RegState.join(a, b))
+
+
+#: The most graphs :func:`_memo` keeps the :class:`_Memo` of.
+MEMOS = 8
+_MEMOS = OrderedDict()
+_GRAPHS = weakref.WeakKeyDictionary()
+
+
+def _memo(graph):
+    """The :class:`_Memo` of graphs equal to ``graph``, those of the last :data:`MEMOS` kept."""
+    got = _GRAPHS.get(graph)
+    if got is None:
+        g = graph
+        key = _canon((g.nodes, g.succ, g.entries, g.forms, g.calls, g.rets, g.maydef))
+        got = _MEMOS.pop(key, None) or _Memo()
+        while len(_MEMOS) >= MEMOS:
+            _MEMOS.popitem(last=False)
+        _MEMOS[key] = got
+        _GRAPHS[graph] = got
+    return got
+
+
+def _canon(x):
+    """A hashable form of ``x``: dicts and sets as sorted tuples, lists as tuples."""
+    if isinstance(x, dict):
+        return tuple(sorted(((k, _canon(v)) for k, v in x.items()), key=repr))
+    if isinstance(x, (set, frozenset)):
+        return tuple(sorted((_canon(v) for v in x), key=repr))
+    if isinstance(x, (list, tuple)):
+        return tuple(_canon(v) for v in x)
+    return x
 
 
 def _load(s, pc, mode, opd, mem):
@@ -528,17 +635,26 @@ def _related_out(s, o, sets, n, v, code):
     if rid is None:
         return None
     live = s.links[0][rid]
+    memo = code.memo
+    key = (o.op, n, sets, v, rid, live, tuple((k, memo.frozen(e)) for k, e in linked))
+    return memo.get(key, lambda: _images_out(o.op, n, sets, v, rid, live, linked))
+
+
+def _images_out(op, n, sets, v, rid, live, linked):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    """:func:`_related_out` of output ``n`` of opcode ``op`` from root ``rid`` holding
+    ``live``, its inputs ``linked`` (``[(input, entries)]``) to it."""
     if len(linked) == 1:
         (k, entries), ins = linked[0], list(sets)
         pairs = [(r, x) for r, x in entries.items() if x and live >> r & 1]
         xs = {x for _, x in pairs}
         ones = [x for x in xs if not x & (x - 1)]
-        img = _member_images(o.op, n, k, sets, ones) if ones else {}
+        img = _member_images(op, n, k, sets, ones) if ones else {}
         got, acc = {}, 0
         for x in xs:
             if x & (x - 1):
                 ins[k] = x
-                g = _image(o.op, tuple(ins))[0][n] & v
+                g = _image(op, tuple(ins))[0][n] & v
             else:
                 g = img[x] & v
             got[x] = g
@@ -557,7 +673,7 @@ def _related_out(s, o, sets, n, v, code):
         ins = list(sets)
         for (k, _), x in zip(linked, got):
             ins[k] = x
-        img = _image(o.op, tuple(ins))[0][n] & v
+        img = _image(op, tuple(ins))[0][n] & v
         acc |= img
         for r in BYTES.members(rs):
             out[r] = img
@@ -653,6 +769,13 @@ def apply(s, pc, form, code):
     if not v.outs and not r.stores:
         return s
     o = _Op(pc, r, v, op, form[2], _operand(s, form, v, code.memory, pc))
+    memo = code.memo
+    return memo.get((pc, form, o.m, code.oracle, memo.key(s)), lambda: _applied(s, o, code))
+
+
+def _applied(s, o, code):
+    """:func:`apply` of :class:`_Op` ``o`` from state ``s``."""
+    pc, v = o.pc, o.v
     out, outs = _registers(s, o, code)
     held = code.memory.stores.get(pc)
     src = v.slots.get("S")
@@ -865,17 +988,23 @@ def patched(s, pc, form, q, rows=None):
 def _refine(code):
     """The analysis' edge refinement: a branch's edge keeps the values taking it, a patched
     jump's or branch's the values its operand takes there (:func:`patched`)."""
-    rows = code.memory.rows
+    rows, memo = code.memory.rows, code.memo
 
     def edge(pc, form, q, post, _):
         if form[2] is None and form[1] in ("abs", "rel"):
-            return patched(post, pc, form, q, rows)
+            return memo.get(
+                ("patched", pc, form, q, code.oracle, memo.key(post)),
+                lambda: patched(post, pc, form, q, rows),
+            )
         if form[1] != "rel":
             return post
         taken = branch_target(pc, form[2])
         if taken is None or (q == taken) == (q == (pc + 2) & 0xFFFF):
             return post
-        return refine(post, pc, of(form[0], form[1]), q == taken, rows)
+        return memo.get(
+            ("refine", pc, form, q, code.oracle, memo.key(post)),
+            lambda: refine(post, pc, of(form[0], form[1]), q == taken, rows),
+        )
 
     return edge
 
@@ -933,7 +1062,7 @@ def solved(code, orphans=True):
     whether an instruction no modelled edge reaches starts knowing nothing."""
     return solve(
         code.graph,
-        RegState,
+        code.memo,
         _transfer(code),
         {e: top() for e in code.graph.entries},
         refine=_refine(code),
