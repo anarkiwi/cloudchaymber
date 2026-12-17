@@ -323,6 +323,7 @@ def stored_bits(
     fixed,
     reads=None,
     writes=None,
+    start=None,
 ):
     """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) per byte of ``stored``
     outside the stack page and the ``volatile`` ranges: its value in ``image`` where every
@@ -333,18 +334,20 @@ def stored_bits(
     it, else any of them. The bounds grow from the start values until the stores leave no
     value outside them, each analysed with the stored bytes holding their bounds; a byte
     growing a second time takes the bound the stores give with every stored byte any value.
+    ``start`` (``{address: bytes}``), such as an earlier result over less of the code, is
+    where the bounds start besides the start values.
     The other arguments are :func:`unreachable`'s, whose ``held`` the result is."""
     image, stored = bytes(image), frozenset(stored)
     keep = sorted(a for a in stored if oracles.held(a, volatile))
-    start = _start_values(image, states, keep)
+    first = _start_values(image, states, keep)
+    _, starts, code_bytes, groups = _structure(
+        image, executed, edges, entries, stored, fetches, states, per_side=False
+    )
+    _, var, graph = groups[0]
 
     def step(held):
-        _, starts, code_bytes, groups = _structure(
-            image, executed, edges, entries, stored, fetches, states, per_side=False
-        )
-        _, var, graph = groups[0]
         code = _code(image, starts, code_bytes, var, graph, volatile, states, held, fixed, reads)
-        got = dict(start)
+        got = dict(first)
         for value, at in _stores(code, analyse(code, False), starts, keep, writes or {}):
             for a in at:
                 if a in got:
@@ -352,7 +355,8 @@ def stored_bits(
         return got
 
     bound = step(None)
-    held, grown = dict(start), set()
+    held = {a: v | (start or {}).get(a, 0) & bound[a] for a, v in first.items()}
+    grown = set()
     while True:
         got = {a: v & bound[a] for a, v in step(held).items()}
         more = [a for a, v in got.items() if v & ~held[a]]

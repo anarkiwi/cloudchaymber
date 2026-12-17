@@ -89,7 +89,7 @@ runs never store changed, is outside it.
 ## Stored bits
 
 `stored_bits(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), fixed, reads=None, writes=None)` gives `{address: ByteSet}` for each byte of
+states=(), fixed, reads=None, writes=None, start=None)` gives `{address: ByteSet}` for each byte of
 `stored` outside the stack page and the `volatile` ranges: the value it holds in the image
 where every start state holds it too (else any value, since init varies it), and those each
 store may leave in it. It is `unreachable`'s `held`; its other
@@ -110,6 +110,9 @@ arguments are `unreachable`'s, `fixed` required here.
   second time takes the bound the stores give with every stored byte any value. Whatever
   the rounds, the result is inductive: from bytes within it, no store leaves a byte outside
   it.
+- `start` (`{address: ByteSet}`), such as the result over less of the code, is where the
+  bounds start besides the start values: a caller adding code to the analysis starts from its
+  last result, and the bounds take fewer rounds to grow.
 
 Never-stored bytes have no entry: `unreachable` holds the code's that do not vary to their
 image values, those of `fixed` to their start values and the others to any value.

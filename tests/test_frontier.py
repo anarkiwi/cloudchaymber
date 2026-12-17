@@ -765,6 +765,20 @@ def test_stored_bits_prove_a_bit_no_store_sets():
     assert not F.unreachable(*args, stored=stored, held=held, fetches=fetches, fixed=())
 
 
+def test_stored_bits_from_a_start_reach_the_same_bounds():
+    """Bounds started from an earlier result, from the start values alone, or with a value no
+    store leaves in a byte reach the bounds the start values reach: the result is what the
+    stores leave."""
+    (img,), lab, executed, edges, stored = _facts(MASKED)
+    args = (img, executed, edges, [lab["play"]])
+    cold = F.stored_bits(*args, stored=stored, fixed=())
+    assert F.stored_bits(*args, stored=stored, fixed=(), start=cold) == cold
+    first = {a: 1 << img[a] for a in cold}
+    assert F.stored_bits(*args, stored=stored, fixed=(), start=first) == cold
+    more = F.stored_bits(*args, stored=stored, fixed=(), start={0xFC: 1 << 0x80})
+    assert more == cold and not more[0xFC] >> 0x80 & 1
+
+
 def test_stored_bits_skip_code_no_path_reaches():
     """A store behind a side the analysis proves untaken leaves nothing: the code there runs
     on no path, though the frontier decodes it."""
