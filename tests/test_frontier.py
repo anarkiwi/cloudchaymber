@@ -1090,3 +1090,95 @@ def test_a_stored_byte_init_varies_starts_as_any_value():
     assert held[0xFC] == ByteSet.top
     held = F.stored_bits(*args, stored=stored, states=[bytearray(img)], fixed=())
     assert held[0xFC] == ByteSet.of([v < 0x40 for v in range(256)]) | 1 << img[0xFC]
+
+
+#: A dispatch: a command byte indexes split tables of handler addresses, stored into a
+#: ``JMP``'s operand; the runs only ever take command 0.
+DISPATCH = """
+play:   LDX $FB
+        LDA lo,X
+        STA jmp+1
+        LDA hi,X
+        STA jmp+2
+jmp:    JMP h0
+h0:     RTS
+h1:     INC $FE
+        RTS
+lo:     .byte h0,h1
+hi:     .byte $10,$10
+"""
+
+
+def _dispatch():
+    images, lab, executed, edges, _ = _facts(DISPATCH, (0,))
+    assert lab["h0"] >> 8 == lab["h1"] >> 8 == 0x10
+    fetches = {lab["jmp"] + 1: (lab["h0"] & 0xFF,), lab["jmp"] + 2: (lab["h0"] >> 8,)}
+    return images[0], lab, executed, edges, fetches
+
+
+def test_a_patched_jump_s_given_targets_are_frontier_sides_never_unreachable():
+    """A ``JMP`` whose operand the runs patch has a taken side per given target no run took;
+    none is unreachable, and a jump whose operand no run patches takes none."""
+    img, lab, executed, edges, fetches = _dispatch()
+    targets = {lab["jmp"]: [lab["h0"], lab["h1"]]}
+    got = F.frontier(img, executed, edges, fetches, targets)
+    assert [(f.branch, f.target, f.taken) for f in got] == [(lab["jmp"], lab["h1"], True)]
+    assert got[0].unrun == (lab["h1"], lab["h1"] + 2)
+    assert not F.frontier(img, executed, edges, fetches)
+    assert not F.frontier(img, executed, edges, None, targets)
+    stored = {lab["jmp"] + 1, lab["jmp"] + 2}
+    args = {"stored": stored, "fetches": fetches, "fixed": (), "targets": targets}
+    assert not F.unreachable(img, executed, edges, [lab["play"]], **args)
+
+
+def test_need_of_a_patched_jump_relates_its_operand_bytes_loads():
+    """A patched ``JMP``'s side needs its operand bytes to hold the target's: the two table
+    loads storing them are related value roots, the command byte their index."""
+    img, lab, executed, edges, fetches = _dispatch()
+    side = F.Frontier(lab["jmp"], lab["h1"], True, ())
+    got = F.need(img, executed, edges, side, fetches=fetches)
+    assert got.conditions == (
+        (lab["jmp"], lab["jmp"] + 1, lab["h1"] & 0xFF),
+        (lab["jmp"], lab["jmp"] + 2, lab["h1"] >> 8),
+    )
+    kinds = [(r.kind, r.at, "value" in r.uses) for r in got.roots]
+    assert kinds[:2] == [("load", lab["lo"], True), ("load", lab["hi"], True)]
+    assert ("cell", 0xFB, False) in kinds
+    assert got.relation[(lab["h1"] >> 8,)] == ((0xFF, lab["h1"] & 0xFF),)
+
+
+#: A branch whose offset a table patches: offset 0 reaches its fall-through taken too.
+OFFSETS = """
+play:   LDX $FB
+        LDA offs,X
+        STA br+1
+        CLC
+br:     BCC br+2
+        RTS
+        RTS
+arm:    INC $FE
+        RTS
+offs:   .byte 2,0
+"""
+
+
+def test_a_patched_branch_s_given_targets_and_an_offset_of_zero():
+    """Given targets of a branch whose offset the runs patch are taken sides; one that is its
+    fall-through, which the carry cleared never takes untaken, is taken either way and so not
+    unreachable; its need is the offset of zero, or the carry set."""
+    images, lab, executed, edges, _ = _facts(OFFSETS, (0,))
+    img, br = images[0], lab["br"]
+    fetches = {br + 1: (2,)}
+    targets = {br: [br + 2, lab["arm"]]}
+    got = {f.target: f for f in F.frontier(img, executed, edges, fetches, targets)}
+    assert set(got) == {br + 2} and got[br + 2].taken is None
+    stored = {br + 1}
+    args = {"stored": stored, "fetches": fetches, "fixed": ()}
+    assert (br, br + 2) in F.unreachable(img, executed, edges, [lab["play"]], **args)
+    assert not F.unreachable(img, executed, edges, [lab["play"]], **args, targets=targets)
+    need = F.need(img, executed, edges, got[br + 2], fetches=fetches)
+    assert need.conditions == ((br, "C", 1), (br, "C", 0), (br, br + 1, 0))
+    assert [(r.kind, r.at) for r in need.roots][:1] == [("load", lab["offs"])]
+    assert need.cubes == ((0xFF, 0),)
+    taken = F.need(img, executed, edges, F.Frontier(br, lab["arm"] + 2, True, ()), fetches=fetches)
+    assert taken.cubes == ((0xFF, lab["arm"] + 2 - br - 2),)

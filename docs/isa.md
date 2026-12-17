@@ -12,7 +12,8 @@ operands that must agree but for the bound constants). `isa.OPCODES` names each 
 mnemonic and mode, `isa.MODE_LEN` each mode's length, `isa.STATUS_BITS` each flag's bit of the
 status byte (`pack_status`, `unpack_status`), and `isa.bus_only(ops)` the ops that only drive
 the bus. The classification helpers (`length`, `mode`, `mnemonic`, `is_branch`, `is_read`,
-`is_store`, `is_rmw`, `is_memory`, `s8`), `MEM_MODES`, `ILLEGAL_OPCODES`, the mnemonic families
+`is_store`, `is_rmw`, `is_memory`, `s8`), `MEM_MODES`, the register each indexed mode adds
+(`INDEX_REG`) and the modes whose index may carry into the high byte (`PAGE_CROSS`), `ILLEGAL_OPCODES`, the mnemonic families
 (`READ_MNEMONICS`, `STORE_MNEMONICS`, `RMW_MNEMONICS`) and the data addresses of an instruction
 (`pointer_bytes`, `addresses`), py65's token for each mode (`MODE_TOKEN`) and a linear
 instruction walker (`walk`) are the ISA's tables and predicates over `OPCODES` and `MODE_LEN`,
@@ -34,8 +35,13 @@ equals the lifter's for every opcode.
 
 `cloudchaymber.alu` states the NMOS ALU's arithmetic as Bruce Clark's "Decimal Mode" tutorial
 does: `adc` and `sbc` (`(byte, carry)`, with `flags` `(byte, N, V, Z, C)`; `decimal` the D flag,
-invalid BCD digits included), and `arr`, `rra` and `isc` built on them. `tests/test_alu.py`
-checks every accumulator, operand, carry and D flag against the templates.
+invalid BCD digits included), `arr`, `rra` and `isc` built on them, the logic operations
+(`and_`, `ora`, `eor`), shifts and rotates (`asl`, `lsr`, `rol`, `ror`), `inc`, `dec`, `cmp`,
+`nz` and the undocumented `slo`, `rla`, `sre`, `dcp`, `anc`, `alr` and `sbx`. Each takes ints or
+numpy integer arrays broadcast together (`decimal` too) and gives ints for ints, else `int64`
+arrays: a batch of states runs in one call. `tests/test_alu.py` checks every accumulator,
+operand, carry and D flag against the templates, and the array form against the scalar form
+element by element.
 
 ## Crates
 

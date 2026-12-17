@@ -156,7 +156,8 @@ instances are:
   edges. The other targets pair in address order where every copy has as many (a computed
   jump's, one per entry of its copy's table); a call is followed by its return.
 - **Pairing.** A tuple pairs where its instructions agree in each form's opcode, in which
-  operands are fixed and in a `JSR`'s target. Where they differ in an instruction only some
+  operands are fixed (an immediate's never counts: it is data, which one copy may patch and
+  another hold) and in a `JSR`'s target. Where they differ in an instruction only some
   copies have (two opcodes, a straight one leaving the stack alone in some copies, past which
   they resume at the others' opcode), the instruction is kept for those copies.
 - **Exits.** A tuple that does not pair, holds an instruction already walked, or past the
@@ -251,4 +252,23 @@ holding:
 
 `flow.graph.inductions` reads the last four.
 
-darc-cyty's `extents.Program` is one; `tests/runs.py` records one from concrete runs.
+`flow.program.Program(facts, images, entries, volatile, stored, code)` is one, built from
+certified run facts (awhbitahl's `facts.Facts`: `executed`, `edges`, `slots`, `accesses`,
+`fetches`, `bases`), the start states' images, the entries, the volatile ranges and the masks
+of the bytes the runs store and execute. Each executed instruction gets a form per opcode its
+fetches held, with its dependences (`semantics.instance`), and reaching definitions are solved
+over the executed edges, each exit reaching every entry through memory alone. A branch on Z
+set by a register's every definition gives that register a literal zero definition on its zero
+edge, where the plain solve confirms it. On top of the table:
+
+| Method | What it gives |
+| --- | --- |
+| `index_defs(pc)` | the definitions of an indexed instruction's index register reaching it |
+| `sources(pc, loc)` | the definitions whose value `loc` holds at `pc`, literals (unpatched immediates, entry registers) left out |
+| `literal(d)`, `immediate(pc)` | whether a definition is a literal; whether an instruction takes an immediate no store writes |
+| `loc(pc, i, at)` | the location an access reaches: a byte, the stack page `STK`, a volatile access `("dev", pc, i)` or one over several bytes `("s", pc, i)` |
+| `device(a)`, `stack(a)` | whether a byte is volatile, on the stack page |
+
+darc-cyty's `extents.Program` extends it with device-register names and song data;
+`tests/runs.py` records one from concrete runs (`recorded`, and `facts_of` the facts
+`Program` takes).

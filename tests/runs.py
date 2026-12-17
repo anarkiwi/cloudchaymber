@@ -140,6 +140,37 @@ def recorded(image, calls, volatile=(), limit=10000):
     return P
 
 
+def facts_of(image, calls, limit=10000):
+    """The certified facts (as awhbitahl's ``facts.Facts`` names them) of ``image`` run
+    through ``calls`` (:func:`recorded`): executed instructions, edges, slots, accesses,
+    index bases, fetches and cells."""
+    P = recorded(image, calls, limit=limit)
+    slots = {}
+    for pc in P.insn:
+        for i, st, at in P.accesses(pc):
+            slots[(pc, st, i)] = set(at)
+    accesses = collections.defaultdict(set)
+    bases = collections.defaultdict(set)
+    for (pc, st, i), at in slots.items():
+        accesses[(pc, st)] |= at
+        mode = P.insn[pc][0]["mode"]
+        if mode in ("absx", "absy"):
+            base = image[pc + 1] | image[pc + 2] << 8
+            bases[(pc, st, i)] |= {(base, (a - base) & 0xFFFF) for a in at}
+    return SimpleNamespace(
+        executed=frozenset(P.insn),
+        edges=frozenset((a, b) for a, bs in P.succ.items() for b in bs),
+        slots=slots,
+        accesses=dict(accesses),
+        bases=dict(bases),
+        fetches=P.f.fetches,
+        cells=P.f.cells,
+        states=P.f.states,
+        state_slots=None,
+        stored=P.stored,
+    )
+
+
 def lift_args(image, entries, stores=(), jumps=None):
     """``of_lift``'s arguments for the code reached from ``entries`` in ``image``: every
     instruction byte constant but those of ``stores`` (the addresses play writes), each
