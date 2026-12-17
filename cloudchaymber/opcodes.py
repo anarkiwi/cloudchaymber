@@ -11,10 +11,12 @@ __all__ = [
     "CYCLES",
     "EXTRA",
     "ILLEGAL_OPCODES",
+    "INDEX_REG",
     "MEM_MODES",
     "MODE_LEN",
     "MODE_TOKEN",
     "OPCODES",
+    "PAGE_CROSS",
     "READ_MNEMONICS",
     "RMW_MNEMONICS",
     "STORE_MNEMONICS",
@@ -48,6 +50,12 @@ MODE_LEN = {
     "ind": 3,
 }
 MEM_MODES = {"zp", "zpx", "zpy", "abs", "absx", "absy", "indx", "indy"}
+#: The register each indexed mode adds to its data address (1 X, 2 Y; ``(zp,X)`` indexes its
+#: pointer instead).
+INDEX_REG = {"zpx": 1, "zpy": 2, "absx": 1, "absy": 2, "indy": 2}
+#: The indexed modes whose index may carry into the address's high byte: the 6502 first reads
+#: the address before that carry.
+PAGE_CROSS = frozenset({"absx", "absy", "indy"})
 #: The py65 mode token of each addressing mode.
 MODE_TOKEN = {
     "imm": "imm",
@@ -900,7 +908,6 @@ def s8(value):
 #: Page-1 bytes pushed (> 0) or pulled (< 0) by the stack instructions.
 _STACK = {"PHA": 1, "PHP": 1, "JSR": 2, "BRK": 3, "PLA": -1, "PLP": -1, "RTS": -2, "RTI": -3}
 _SH = frozenset(("SHA", "SHX", "SHY", "TAS"))
-_INDEX = {"zpx": 1, "zpy": 2, "absx": 1, "absy": 2, "indy": 2}
 
 
 def pointer_bytes(mem, pc, x=0):
@@ -932,7 +939,7 @@ def addresses(mem, pc, x, y, sp, a=None):
     ptr = pointer_bytes(mem, pc, x)
     data = []
     if md in MEM_MODES and mn not in ("JMP", "JSR"):
-        index = (0, x, y)[_INDEX.get(md, 0)]
+        index = (0, x, y)[INDEX_REG.get(md, 0)]
         b1 = int(mem[(pc + 1) & 0xFFFF])
         if ptr is not None:
             base = int(mem[ptr[0]]) | int(mem[ptr[1]]) << 8

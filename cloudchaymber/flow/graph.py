@@ -918,7 +918,9 @@ def control_dependence(edges, exit_=-1):
     tree with the virtual exit ``exit_`` after every node without successors."""
     g = nx.DiGraph()
     g.add_edges_from(edges)
-    rg = g.reverse(copy=True)
+    rg = nx.DiGraph()
+    rg.add_nodes_from(g)
+    rg.add_edges_from((v, u) for u, v in g.edges)
     rg.add_edges_from((exit_, n) for n in g if g.out_degree(n) == 0)
     ipdom = nx.immediate_dominators(rg, exit_)
     cd = collections.defaultdict(set)

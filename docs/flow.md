@@ -252,4 +252,23 @@ holding:
 
 `flow.graph.inductions` reads the last four.
 
-darc-cyty's `extents.Program` is one; `tests/runs.py` records one from concrete runs.
+`flow.program.Program(facts, images, entries, volatile, stored, code)` is one, built from
+certified run facts (awhbitahl's `facts.Facts`: `executed`, `edges`, `slots`, `accesses`,
+`fetches`, `bases`), the start states' images, the entries, the volatile ranges and the masks
+of the bytes the runs store and execute. Each executed instruction gets a form per opcode its
+fetches held, with its dependences (`semantics.instance`), and reaching definitions are solved
+over the executed edges, each exit reaching every entry through memory alone. A branch on Z
+set by a register's every definition gives that register a literal zero definition on its zero
+edge, where the plain solve confirms it. On top of the table:
+
+| Method | What it gives |
+| --- | --- |
+| `index_defs(pc)` | the definitions of an indexed instruction's index register reaching it |
+| `sources(pc, loc)` | the definitions whose value `loc` holds at `pc`, literals (unpatched immediates, entry registers) left out |
+| `literal(d)`, `immediate(pc)` | whether a definition is a literal; whether an instruction takes an immediate no store writes |
+| `loc(pc, i, at)` | the location an access reaches: a byte, the stack page `STK`, a volatile access `("dev", pc, i)` or one over several bytes `("s", pc, i)` |
+| `device(a)`, `stack(a)` | whether a byte is volatile, on the stack page |
+
+darc-cyty's `extents.Program` extends it with device-register names and song data;
+`tests/runs.py` records one from concrete runs (`recorded`, and `facts_of` the facts
+`Program` takes).
