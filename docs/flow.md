@@ -156,7 +156,8 @@ instances are:
   edges. The other targets pair in address order where every copy has as many (a computed
   jump's, one per entry of its copy's table); a call is followed by its return.
 - **Pairing.** A tuple pairs where its instructions agree in each form's opcode, in which
-  operands are fixed and in a `JSR`'s target. Where they differ in an instruction only some
+  operands are fixed (an immediate's never counts: it is data, which one copy may patch and
+  another hold) and in a `JSR`'s target. Where they differ in an instruction only some
   copies have (two opcodes, a straight one leaving the stack alone in some copies, past which
   they resume at the others' opcode), the instruction is kept for those copies.
 - **Exits.** A tuple that does not pair, holds an instruction already walked, or past the

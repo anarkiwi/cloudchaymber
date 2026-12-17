@@ -449,3 +449,14 @@ sub:    LDX #$01
     graph = F_graph.Graph.of_lift(m, starts, set(range(0x10000)), {}, {}, [], [lab["play"]])[0]
     may = F_graph.callee_writes(graph)
     assert may[0x80] == {0, 1, 2} and may[lab["sub"]] == {1}
+
+
+def test_copies_pair_an_immediate_one_copy_alone_patches():
+    """An immediate is the instruction's data: copies of a routine whose third copy alone has
+    its ``LDA #`` operand patched still pair there, its operand one field with the others'."""
+    _, m, lab = _voices((0xD400, 0xD407, 0xD40E))
+    starts = _decode(bytearray(m), [lab["play"]])
+    constant = set(range(0x10000)) - {lab["v2"] + 1}
+    graph = F_graph.Graph.of_lift(m, starts, constant, {}, {}, [], [lab["play"]])[0]
+    lda = [(lab[f"v{k}"], False) for k in range(3)]
+    assert F_graph.copies(graph, m, lda)[lda[0]] == lda

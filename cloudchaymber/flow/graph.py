@@ -564,10 +564,11 @@ class _Walk:
 
     def _key(self, pc):
         """What copies of the instruction at ``pc`` share: each form's opcode and whether its
-        operand is fixed, and a ``JSR``'s target."""
+        operand is fixed, but an immediate's (its data, which a copy may patch), and a
+        ``JSR``'s target."""
         fs, rs = self.forms(pc)
         return tuple(
-            (mn, mode, opd if r.ctrl[0] == "jsr" else opd is None)
+            (mn, mode, opd if r.ctrl[0] == "jsr" else mode != "imm" and opd is None)
             for (mn, mode, opd), r in zip(fs, rs)
         )
 

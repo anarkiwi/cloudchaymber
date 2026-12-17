@@ -6,10 +6,12 @@ stores may leave.
 
 ## Frontier
 
-`frontier(image, executed, edges, fetches=None)` gives one `Frontier(branch, target, taken,
-unrun)` per side of an executed conditional branch that no `(pc, next)` of `edges` takes:
+`frontier(image, executed, edges, fetches=None, targets=None)` gives one `Frontier(branch,
+target, taken, unrun)` per side of an executed conditional branch that no `(pc, next)` of
+`edges` takes, and per target `targets` gives a patched transfer (*Patched transfers*):
 
-- `taken` tells whether the side is the branch taken or its fall-through.
+- `taken` tells whether the side is the branch taken or its fall-through; None where a patched
+  offset of zero takes the fall-through either way.
 - `unrun` holds the instruction starts decoded from `target` (`unrun(image, start, executed,
   fetches)`). The decode follows both sides of each branch, a `JSR`'s target and its return,
   and a `JMP`'s target. It stops at executed code, `RTS`/`RTI`/`BRK`/`JAM`, or a computed jump.
@@ -21,10 +23,21 @@ fetched. Elsewhere the image's bytes hold.
 The walk decodes only. It analyses no values and runs nothing, so it is deterministic and
 takes time in proportion to the code.
 
+### Patched transfers
+
+`targets` (`{pc: addresses}`) are the targets a transfer whose operand the runs patch may
+take beyond those they took, such as each entry of the dispatch tables its operand is stored
+from (darc-cyty's `Layout.dispatch`). They count only for an executed `JMP abs`, `JSR abs` or
+branch of one opcode some operand byte of which `fetches` holds. Each given target of a `JMP`
+or `JSR` no edge takes is a taken side; each of a branch is a taken side, its fall-through one
+taken either way. `unreachable` and `stored_bits` take the same `targets`: the code they lead
+to is analysed, a patched transfer goes to them as well as to its run targets, and a side of
+a `JMP` or `JSR`, or one taken either way, is never unreachable, its operand being data.
+
 ## Unreachable sides
 
 `unreachable(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed=(), reads=None, only=None)` gives `{(branch, target): why}` for
+states=(), held=None, fixed=(), reads=None, only=None, targets=None)` gives `{(branch, target): why}` for
 the frontier sides (those of `only` where given) that no path from `entries` takes: before the branch, the flag the side needs holds
 only the other value. `why` names the flag and its value. A side whose flag the proof leaves
 open is not proven either way.
@@ -133,6 +146,11 @@ conditions, path, roots, mask, cubes, relation)` of a frontier side (a `Frontier
 - A branch on the chain whose flag an instruction of the chain computes joins it: the side
   needs that branch's way too. `conditions` lists `(pc, flag, value)` for each, the side's
   own last.
+- A side only a patched operand gives (a `targets` side of *Patched transfers*) needs that
+  operand too: a `JMP`'s or `JSR`'s patched operand bytes holding the target's, a branch's
+  offset to the target with its flag taking it, or for a fall-through taken either way, the
+  flag not taking it or an offset of zero. Its `conditions` add `(pc, address, value)` per
+  operand byte, every way's terms listed.
 - `roots` are where the chain starts: a `cell` (a byte at a fixed address), a `load` (the
   byte read through an index or a pointer at `pc`), an `operand` (a byte of patched code), a
   `register` (a register or flag at the chain's start) or a `stack` item. Each has `uses`:

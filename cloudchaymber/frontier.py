@@ -53,8 +53,9 @@ _ENDS = {"RTS", "RTI", "BRK", "JAM"}
 
 class Frontier(NamedTuple):
     """An executed branch ``branch`` whose side ``target`` no run took, ``taken`` whether
-    that side is the branch taken, and ``unrun`` the instructions decoded from it before
-    reaching executed code, ascending."""
+    that side is the branch taken (None where a patched offset of zero takes it either way;
+    True for a patched ``JMP`` or ``JSR``), and ``unrun`` the instructions decoded from it
+    before reaching executed code, ascending."""
 
     branch: int
     target: int
@@ -69,13 +70,16 @@ def _forms(image, a, fetches):
     return sorted(set(got)) if got else [image[a]]
 
 
-def _sides(image, pc, fetches):
+def _sides(image, pc, fetches, more=()):
     """``[(target, taken)]`` of the branch at ``pc``: its fall-through and each other target
-    its operand's values give."""
+    its operand's values give, and the targets ``more`` its patched operand may give; the
+    fall-through taken either way (None) where one of those is it."""
     fall = (pc + 2) & 0xFFFF
     out = {fall: False}
     for v in _forms(image, (pc + 1) & 0xFFFF, fetches):
         out.setdefault((fall + s8(v)) & 0xFFFF, True)
+    for t in more:
+        out[t] = None if t == fall else True
     return sorted(out.items())
 
 
@@ -106,24 +110,58 @@ def unrun(image, start, executed, fetches=None):
     return tuple(sorted(seen))
 
 
-def frontier(image, executed, edges, fetches=None):
+def frontier(image, executed, edges, fetches=None, targets=None):
     """The :class:`Frontier` of each side of each executed branch of ``image`` that no
     ``(pc, next)`` of ``edges`` takes, ``fetches`` (``{address: values}``) the bytes the runs
-    fetched where they patch the code; by branch, then target."""
+    fetched where they patch the code; ``targets`` (``{pc: addresses}``) more targets an
+    executed branch or ``JMP``/``JSR`` with a patched operand may take (docs/frontier.md,
+    *Patched transfers*); by branch, then target."""
     image, executed, edges = bytes(image), frozenset(executed), frozenset(edges)
+    targets = _patched_targets(image, executed, fetches, targets)
     out = []
     for pc in sorted(executed):
-        if not any(OPCODES[op][1] == "rel" for op in _forms(image, pc, fetches)):
+        forms = [OPCODES[op] for op in _forms(image, pc, fetches)]
+        if any(mode == "rel" for _, mode in forms):
+            sides = _sides(image, pc, fetches, targets.get(pc, ()))
+        elif pc in targets:
+            sides = [(t, True) for t in targets[pc]]
+        else:
             continue
-        for target, taken in _sides(image, pc, fetches):
+        for target, taken in sides:
             if (pc, target) not in edges:
                 out.append(Frontier(pc, target, taken, unrun(image, target, executed, fetches)))
     return out
 
 
+def _patched_targets(image, executed, fetches, targets):
+    """``{pc: targets}`` of ``targets`` for the executed branches, ``JMP`` and ``JSR`` of one
+    opcode with a patched operand byte (``fetches``), ascending."""
+    out = {}
+    for pc, got in (targets or {}).items():
+        forms = _forms(image, pc, fetches)
+        if pc not in executed or len(forms) != 1:
+            continue
+        mn, mode = OPCODES[forms[0]]
+        if mode != "rel" and (mn not in ("JMP", "JSR") or mode != "abs"):
+            continue
+        if any((pc + k) & 0xFFFF in (fetches or {}) for k in range(1, length(forms[0]))):
+            out[pc] = sorted({int(t) & 0xFFFF for t in got})
+    return out
+
+
 # pylint: disable-next=too-many-arguments
 def _structure(
-    image, executed, edges, entries, stored, fetches, states, *, per_side=True, only=None
+    image,
+    executed,
+    edges,
+    entries,
+    stored,
+    fetches,
+    states,
+    *,
+    per_side=True,
+    only=None,
+    targets=None,
 ):
     """``(sides, starts, code, groups)``: the frontier of ``image``, its executed and unrun
     instruction starts and their bytes, and ``[(sides, var, graph)]``: the sides that share
@@ -131,8 +169,8 @@ def _structure(
     :class:`.flow.graph.Graph` over the starts from ``entries`` with those bytes varying.
     Without ``per_side``, one group whose bytes vary for every side. With ``only`` (a set of
     ``(branch, target)``), the groups hold only those sides, their bytes still varying for
-    every side's unrun stores."""
-    sides = frontier(image, executed, edges, fetches)
+    every side's unrun stores. ``targets`` are :func:`frontier`'s."""
+    sides = frontier(image, executed, edges, fetches, targets)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
     base = _variable(image, states, stored, fetches, (), only=code)
@@ -148,7 +186,7 @@ def _structure(
     groups = []
     for more, fs in list(by.items()) or [(frozenset(), [])]:
         var = base | more
-        jumps = _transfers(image, starts, edges, var, fetches)
+        jumps = _transfers(image, starts, edges, var, fetches, targets)
         sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
         graph, _ = Graph.of_lift(image, starts, code - var, jumps, sets, [], entries)
         graph.maydef = callee_writes(graph)
@@ -257,13 +295,15 @@ def unreachable(
     fixed=(),
     reads=None,
     only=None,
+    targets=None,
 ):
-    """``{(branch, target): why}`` of the sides of :func:`frontier` no path from ``entries``
-    takes: before the branch its flag holds only the value of the other side, by the
-    value-range analysis of :mod:`.ranges` (docs/frontier.md, *Unreachable sides*); with
-    ``only`` (``(branch, target)`` pairs), of those sides alone."""
+    """``{(branch, target): why}`` of the sides of :func:`frontier` (with ``targets``) no
+    path from ``entries`` takes: before the branch its flag holds only the value of the
+    other side, by the value-range analysis of :mod:`.ranges` (docs/frontier.md,
+    *Unreachable sides*); with ``only`` (``(branch, target)`` pairs), of those sides alone.
+    A side a patched operand gives is never unreachable."""
     args = (frozenset(stored), volatile, fetches, states, held, fixed, reads)
-    return _ranges_proof(bytes(image), executed, edges, entries, args, only)
+    return _ranges_proof(bytes(image), executed, edges, entries, args, only, targets)
 
 
 def unreachable_static(
@@ -294,12 +334,12 @@ def unreachable_static(
     )
 
 
-def _ranges_proof(image, executed, edges, entries, args, only=None):
+def _ranges_proof(image, executed, edges, entries, args, only=None, targets=None):
     """:func:`unreachable` by the value-range analysis of :mod:`.ranges`; ``args`` its
     ``(stored, volatile, fetches, states, held, fixed, reads)``."""
     stored, volatile, fetches, states, held, fixed, reads = args
     _, starts, code, groups = _structure(
-        image, executed, edges, entries, stored, fetches, states, only=only
+        image, executed, edges, entries, stored, fetches, states, only=only, targets=targets
     )
     out = {}
     for sides, var, graph in groups:
@@ -309,6 +349,8 @@ def _ranges_proof(image, executed, edges, entries, args, only=None):
             _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
         )
         for f in sides:
+            if f.taken is None or OPCODES[image[f.branch]][1] != "rel":
+                continue
             flag, value = TAKEN[OPCODES[image[f.branch]][0]]
             want = value if f.taken else 1 - value
             got = before.get(f.branch)
@@ -336,6 +378,7 @@ def stored_bits(
     reads=None,
     writes=None,
     start=None,
+    targets=None,
 ):
     """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) per byte of ``stored``
     outside the stack page and the ``volatile`` ranges: its value in ``image`` where every
@@ -348,12 +391,13 @@ def stored_bits(
     growing a second time takes the bound the stores give with every stored byte any value.
     ``start`` (``{address: bytes}``), such as an earlier result over less of the code, is
     where the bounds start besides the start values.
-    The other arguments are :func:`unreachable`'s, whose ``held`` the result is."""
+    The other arguments are :func:`unreachable`'s, whose ``held`` the result is; with
+    ``targets``, the code they give is analysed too."""
     image, stored = bytes(image), frozenset(stored)
     keep = sorted(a for a in stored if oracles.held(a, volatile))
     first = _start_values(image, states, keep)
     _, starts, code_bytes, groups = _structure(
-        image, executed, edges, entries, stored, fetches, states, per_side=False
+        image, executed, edges, entries, stored, fetches, states, per_side=False, targets=targets
     )
     _, var, graph = groups[0]
 
@@ -455,10 +499,10 @@ def unstored(image, states, stored, volatile=(), *, only):
     return out
 
 
-def _transfers(image, starts, edges, stored, fetches):
+def _transfers(image, starts, edges, stored, fetches, targets=None):
     """``{pc: targets}`` of the computed jumps among ``starts`` and of the transfers whose
     operand ``stored`` holds: a branch's from its fetched offsets, the others' from
-    ``edges``."""
+    ``edges``; each with the ``targets`` (:func:`frontier`) given it."""
     taken = {}
     for p, q in edges:
         taken.setdefault(p, set()).add(q)
@@ -466,11 +510,13 @@ def _transfers(image, starts, edges, stored, fetches):
     for p in sorted(starts):
         mn, mode = OPCODES[image[p]]
         patched = any((p + k) & 0xFFFF in stored for k in range(1, length(image[p])))
+        more = set((targets or {}).get(p, ())) if patched else set()
         if mn == "JMP" and mode != "abs" or patched and mn in ("JMP", "JSR"):
-            out[p] = sorted(taken.get(p, ()))
+            out[p] = sorted(taken.get(p, set()) | more)
         elif patched and mode == "rel":
             fall = (p + 2) & 0xFFFF
-            out[p] = sorted({(fall + s8(v)) & 0xFFFF for v in _forms(image, p + 1, fetches)})
+            got = {(fall + s8(v)) & 0xFFFF for v in _forms(image, p + 1, fetches)}
+            out[p] = sorted(got | more)
     return out
 
 
@@ -542,7 +588,8 @@ def need(image, executed, edges, side, *, fetches=None):
     data and address dependences of its flag and of each branch on the way whose flag an
     instruction of the chain sets; each value root's values evaluated through the chain by
     the opcodes' tables, nothing run. A byte of executed code no run patches (``fetches``)
-    is a constant, as is the decimal flag where no executed instruction sets it."""
+    is a constant, as is the decimal flag where no executed instruction sets it. A side a
+    patched operand gives (docs/frontier.md, *Patched transfers*) needs that operand too."""
     image = bytes(image)
     branch, target = side[0], side[1]
     executed, fetches = frozenset(executed), fetches or {}
@@ -553,13 +600,17 @@ def need(image, executed, edges, side, *, fetches=None):
         if mn in TAKEN:
             nxt = path[k + 1] if k + 1 < len(path) else target
             flag, value = TAKEN[mn]
-            cond[k] = (flag, value if nxt != (pc + 2) & 0xFFFF else 1 - value)
+            cond[k] = (((flag, value if nxt != (pc + 2) & 0xFFFF else 1 - value),),)
+    last = len(path) - 1
+    ways = _ways(image, side, fetches)
+    if ways is not None:
+        cond[last] = ways
     ctx = _Ctx(image, path, fetches, executed)
-    seeds = {len(path) - 1}
+    seeds = {last}
     while True:
-        roots, sliced, bound = _slice(ctx, {k: cond[k][0] for k in seeds})
+        roots, sliced, bound = _slice(ctx, {k: _locs(cond.get(k, ())) for k in seeds})
         more = {
-            k for k, (flag, _) in cond.items() if k not in seeds and _setter(ctx, k, flag) in sliced
+            k for k, ws in cond.items() if k not in seeds and _setter(ctx, k, ws[0][0][0]) in sliced
         }
         if not more:
             break
@@ -568,7 +619,9 @@ def need(image, executed, edges, side, *, fetches=None):
     values = [r for r in roots if "value" in r.uses]
     roots = tuple(values) + tuple(r for r in roots if "value" not in r.uses)
     sat = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
-    conditions = tuple((path[k], *cond[k]) for k in sorted(seeds))
+    conditions = tuple(
+        (path[k], _named(loc), v) for k in sorted(seeds) for w in cond.get(k, ()) for loc, v in w
+    )
     mask = tuple(_mattering(sat, k, _size(r)) for k, r in enumerate(values))
     cubes = relation = None
     if len(values) <= 1:
@@ -579,6 +632,43 @@ def need(image, executed, edges, side, *, fetches=None):
 
 
 _KINDS = ("cell", "load", "operand", "stack", "register")
+
+
+def _ways(image, side, fetches):
+    """The ways ``side`` is taken where a patched operand gives it, each ``((loc, value))``
+    (a flag or ``("m", address)``), else None: a ``JMP`` or ``JSR``'s patched operand bytes
+    holding the target's; a branch's flag taking it with the offset to the target, or, taken
+    either way (``taken`` None), its flag not taking it."""
+    branch, target = side[0], side[1]
+    mn, mode = OPCODES[image[branch]]
+    if mode == "rel":
+        fall = (branch + 2) & 0xFFFF
+        opd = (branch + 1) & 0xFFFF
+        offsets = {(fall + s8(v)) & 0xFFFF for v in _forms(image, opd, fetches)}
+        either = getattr(side, "taken", False) is None
+        if opd not in fetches or (target in offsets if target != fall else not either):
+            return None
+        flag, value = TAKEN[mn]
+        taken = ((flag, value), (("m", opd), (target - fall) & 0xFF))
+        return (((flag, 1 - value),), taken) if either else (taken,)
+    if mn not in ("JMP", "JSR") or mode != "abs":
+        return None
+    way = tuple(
+        (("m", (branch + k) & 0xFFFF), target >> 8 * (k - 1) & 0xFF)
+        for k in (1, 2)
+        if (branch + k) & 0xFFFF in fetches
+    )
+    return (way,) if way else None
+
+
+def _locs(ways):
+    """The flags and bytes the ways of a condition test, in order."""
+    return tuple(dict.fromkeys(loc for w in ways for loc, _ in w))
+
+
+def _named(loc):
+    """A condition's flag, or its byte's address."""
+    return loc if isinstance(loc, str) else loc[1]
 
 
 def _size(root):
@@ -678,8 +768,8 @@ def _slice(ctx, seeds):
     path = ctx.path
     for k in range(len(path) - 1, -1, -1):
         pc = path[k]
-        if k in seeds:
-            use(seeds[k], frozenset(("value",)))
+        for loc in seeds.get(k, ()):
+            use(loc, frozenset(("value",)))
         op = ctx.image[pc]
         r, v = of(*OPCODES[op]), S.values(op)
         store = _store_at(ctx, pc)
@@ -794,8 +884,16 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
             if at_pc == pc and pc != start and kind == "stack":
                 stack[-1 - at] = g
         if k in seeds:
-            flag, value = want[k]
-            sat = sat & (np.asarray(env.get(flag, 0)) == value)
+            if not want.get(k):
+                continue
+            took = False
+            for way in want.get(k, ()):
+                hit = True
+                for loc, value in way:
+                    got = env.get(loc, 0) if isinstance(loc, str) else _byte(ctx, mem, loc[1])
+                    hit = hit & (np.asarray(got) == value)
+                took = took | hit
+            sat = sat & took
             continue
         op = ctx.image[pc]
         r, v = of(*OPCODES[op]), S.values(op)
@@ -843,6 +941,11 @@ def _data(ctx, pc, r, v, env, mem, stack, axis):
             return mem[opd]
         return ctx.image[opd]
     return axis.get(("load", opd, pc), 0)
+
+
+def _byte(ctx, mem, a):
+    """The byte at ``a`` on the chain: its value stored or rooted there, else the image's."""
+    return mem[a] if a in mem else ctx.image[a]
 
 
 def _mattering(sat, k, bits):
