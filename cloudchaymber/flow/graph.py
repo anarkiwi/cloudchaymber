@@ -494,20 +494,47 @@ _TESTED = ("N", "Z", "C")
 _INDEX_REG = {"absx": "X", "zpx": "X", "absy": "Y", "zpy": "Y"}
 
 
-#: Operand modes whose operand is a data address: copies' differ affinely in the copy index.
+#: Operand modes whose operand is a data address, which copies' have affine in the copy index,
+#: at one offset from each copy's instruction or in each copy's own code.
 _ADDRESSED = frozenset(("abs", "absx", "absy", "zp", "zpx", "zpy", "ind", "indx", "indy"))
+#: Control kinds whose successors the walk takes from the executed edges, not the operand.
+_RUN = frozenset(("jmpind", "rts", "rti", "brk", "jam"))
+
+
+def _line(vals, mask):
+    """Whether ``vals`` (``[(copy index, value)]``) lie on ``base + stride * k`` modulo
+    ``mask + 1``."""
+    (k0, v0), rest = vals[0], vals[1:]
+    other = next(((k, v) for k, v in rest if v != v0), None)
+    if other is None:
+        return True
+    dv, dk = (other[1] - v0) & mask, other[0] - k0
+    if dv % dk:
+        return False
+    s = dv // dk
+    return all((v0 + s * (k - k0)) & mask == v for k, v in rest)
 
 
 class _Walk:
     """Lockstep walks over copies of code in ``graph`` (``mem`` its bytes where it holds no
-    forms), each instruction's forms read once."""
+    forms), each instruction's forms read once and each whole walk taken once."""
 
     def __init__(self, graph, mem):
         self.graph, self.mem, self.pred, self.known = graph, mem, graph.pred, {}
+        self.walk = functools.cache(self.region)
+        self.succs, self.key = functools.cache(self._succs), functools.cache(self._key)
+        callees = {
+            opd
+            for fs in graph.forms.values()
+            for mn, mode, opd in fs
+            if opd is not None and of(mn, mode).ctrl[0] == "jsr"
+        }
+        #: Starts entered other than by a flow edge: the entries and the callees.
+        self.ext = frozenset(graph.entries) | callees
 
     def forms(self, pc):
-        """``(((mnemonic, mode, operand), ...), (control kind, ...))`` of the instruction at
-        ``pc``: the graph's forms, else decoded from memory."""
+        """``(((mnemonic, mode, operand), ...), (role, ...))`` of the instruction at ``pc``:
+        the graph's forms, else decoded from memory."""
         if pc not in self.known:
             got = self.graph.forms.get(pc)
             if got:
@@ -515,112 +542,227 @@ class _Walk:
             else:
                 r = role(self.mem[pc])
                 got = ((r.mn, r.mode, operand(self.mem, pc, r.len, lambda _: True)),)
-            self.known[pc] = (got, tuple(of(mn, mode).ctrl[0] for mn, mode, _ in got))
+            self.known[pc] = (got, tuple(of(mn, mode) for mn, mode, _ in got))
         return self.known[pc]
 
+    def _succs(self, pc):
+        """The successors of ``pc`` as the code gives them: a branch's two sides, a ``JMP``'s
+        or ``JSR``'s target, the next instruction; a return's, computed jump's or one of
+        unknown operand the executed edges."""
+        out = set()
+        for (_, _, opd), r in zip(*self.forms(pc)):
+            kind = r.ctrl[0]
+            if kind in _RUN or opd is None and kind in ("br", "jmp", "jsr"):
+                out.update(self.graph.out(pc))
+            elif kind == "br":
+                out |= {(pc + 2) & 0xFFFF, branch_target(pc, opd)}
+            elif kind in ("jmp", "jsr"):
+                out.add(opd)
+            else:
+                out.add((pc + r.len) & 0xFFFF)
+        return sorted(out)
+
+    def _key(self, pc):
+        """What copies of the instruction at ``pc`` share: each form's opcode and whether its
+        operand is fixed, and a ``JSR``'s target."""
+        fs, rs = self.forms(pc)
+        return tuple(
+            (mn, mode, opd if r.ctrl[0] == "jsr" else opd is None)
+            for (mn, mode, opd), r in zip(fs, rs)
+        )
+
     def paired(self, pcs):
-        """Whether the instructions at ``pcs`` (one per copy, in copy order) are copies of one
-        instruction: alike in each form's opcode and in which operands are fixed, one ``JSR``
-        target, and each data address operand affine in the copy index or in each copy's own
-        code (at one offset from its instruction); jumps pair their targets
-        (:meth:`region`)."""
-        fs = [self.forms(pc)[0] for pc in pcs]
-        if len({tuple((mn, mode, opd is None) for mn, mode, opd in f) for f in fs}) != 1:
-            return False
-        for j, ((_, mode, opd), kind) in enumerate(zip(fs[0], self.forms(pcs[0])[1])):
-            if opd is None or (kind == "jmp" or mode not in _ADDRESSED and kind != "jsr"):
-                continue
-            vals = [f[j][2] for f in fs]
-            if kind == "jsr":
-                if len(set(vals)) != 1:
-                    return False
-                continue
-            if len({(v - pc) & 0xFFFF for v, pc in zip(vals, pcs)}) == 1:
-                continue
-            if len({y - x for x, y in zip(vals, vals[1:])}) > 1:
-                return False
-        return True
+        """Whether the instructions at ``pcs`` are copies of one instruction (:meth:`_key`);
+        their address operands are aligned after the walk (:meth:`unaligned`)."""
+        k = self.key(pcs[0])
+        return all(self.key(pc) == k for pc in pcs[1:])
 
-    def region(self, pcs, stops=frozenset()):
+    def unaligned(self, region):
+        """The tuples of ``region`` an address operand of which is neither affine in the copy
+        index, at one offset from each copy's instruction, nor in each copy's own code (the
+        bytes of its instructions in ``region``)."""
+        n = len(region[0])
+        code = [set() for _ in range(n)]
+        for t in region:
+            for k, pc in enumerate(t):
+                if pc is not None:
+                    width = max(r.len for r in self.forms(pc)[1])
+                    code[k].update((pc + i) & 0xFFFF for i in range(width))
+        bad = []
+        for t in region:
+            ks = [k for k, pc in enumerate(t) if pc is not None]
+            fs = [self.forms(t[k])[0] for k in ks]
+            for j, ((_, mode, opd), r) in enumerate(zip(fs[0], self.forms(t[ks[0]])[1])):
+                if opd is None or r.ctrl[0] != "next" or mode not in _ADDRESSED:
+                    continue
+                vals = [(k, f[j][2]) for k, f in zip(ks, fs)]
+                mask = 0xFF if mode.startswith("zp") else 0xFFFF
+                if _line(vals, mask) or len({(v - t[k]) & 0xFFFF for k, v in vals}) == 1:
+                    continue
+                if not all(v in code[k] for k, v in vals):
+                    bad.append(t)
+                    break
+        return bad
+
+    def fits(self, t, at, banned, entry):
+        """Whether the starts ``t`` (one per copy) can be one tuple of a walk that holds ``at``,
+        none ``banned``, past the entries none entered other than by a flow edge."""
+        return (
+            len(set(t)) == len(t)
+            and at.isdisjoint(t)
+            and banned.isdisjoint(t)
+            and (entry or self.ext.isdisjoint(t))
+            and self.paired(t)
+        )
+
+    def optional(self, t, at, banned):
+        """``(tuple, next)`` where the starts ``t`` differ in an instruction only some copies
+        have: of two opcodes, the copies of one each at a straight instruction leaving the
+        stack alone, alike, past which they resume at the others' opcode; ``tuple`` that
+        instruction (None for the copies lacking it), ``next`` the starts past it."""
+        ops = [self.forms(pc)[0] for pc in t]
+        if any(len(f) != 1 for f in ops) or len({f[0][:2] for f in ops}) != 2:
+            return None
+        kinds = sorted({f[0][:2] for f in ops})
+        for extra, other in (kinds, kinds[::-1]):
+            has = [k for k, f in enumerate(ops) if f[0][:2] == extra]
+            ins = [t[k] for k in has]
+            r = self.forms(ins[0])[1][0]
+            if r.ctrl[0] != "next" or r.stack is not None:
+                continue
+            if not (len(set(ins)) == len(ins) and at.isdisjoint(ins) and banned.isdisjoint(ins)):
+                continue
+            if not self.ext.isdisjoint(ins) or not self.paired(ins):
+                continue
+            nxt = list(t)
+            for k in has:
+                nxt[k] = (t[k] + r.len) & 0xFFFF
+            if any(self.forms(nxt[k])[0][0][:2] != other for k in has):
+                continue
+            if self.fits(tuple(nxt), at | set(ins), banned, False):
+                return tuple(t[k] if k in has else None for k in range(len(t))), tuple(nxt)
+        return None
+
+    def region(self, pcs, banned=frozenset(), limit=None):
         """The instruction tuples a lockstep walk from the copies' entries ``pcs`` pairs
-        (:meth:`paired`): over successors at one offset from each copy's (a jump's or call's
-        one target paired with the others', a call's return), each instruction in one tuple;
-        a tuple that does not pair, holds an instruction already in another or, past the
-        entries, one of the ``stops`` (where other copies may start) is an exit."""
+        (:meth:`paired`, :meth:`optional`) over successors at one offset from each copy's
+        (:meth:`_succs`; other targets paired in address order, :func:`_matched`; a call's
+        return), each instruction in one tuple; a tuple that does not pair, holds an
+        instruction already in another or ``banned``, or past the entries one entered other
+        than by a flow edge, is an exit. Tuples whose address operands are not aligned
+        (:meth:`unaligned`) are banned and the walk taken again (two copies are always
+        aligned). The walk stops once it holds ``limit`` tuples."""
         first = tuple(pcs)
-        at, out, todo = set(), [], [first]
-        while todo:
-            t = todo.pop()
-            if len(set(t)) < len(t) or not at.isdisjoint(t) or not self.paired(t):
-                continue
-            if t != first and not stops.isdisjoint(t):
-                continue
-            at.update(t)
-            out.append(t)
-            todo += _matched([self.graph.out(pc) for pc in t], t)
-            if "jsr" in self.forms(t[0])[1]:
-                todo.append(tuple((pc + 3) & 0xFFFF for pc in t))
-        return out
+        banned = set(banned)
+        while True:
+            at, out, todo = set(), [], [first]
+            while todo and (limit is None or len(out) < limit):
+                t = todo.pop()
+                if self.fits(t, at, banned, t == first):
+                    at.update(t)
+                    out.append(t)
+                    todo += _matched([self.succs(pc) for pc in t], t)
+                    if any(r.ctrl[0] == "jsr" for r in self.forms(t[0])[1]):
+                        todo.append(tuple((pc + 3) & 0xFFFF for pc in t))
+                elif t != first and (got := self.optional(t, at, banned)) is not None:
+                    at.update(pc for pc in got[0] if pc is not None)
+                    out.append(got[0])
+                    todo.append(got[1])
+            bad = self.unaligned(out) if out and len(first) > 2 else []
+            if not bad:
+                return out
+            banned.update(pc for t in bad for pc in t if pc is not None)
 
-    def entered(self, pcs, stops):
-        """The region (:meth:`region`) of copies entered at ``pcs``, ending at the other
-        ``stops``, their entries moved back while every copy's entry is entered from one
-        instruction only and the walk from those saves more (:func:`_saved`)."""
-        stops = stops - set(pcs)
-        region = self.region(pcs, stops)
+    def indexed(self, region):
+        """Whether the copies of ``region`` hold state of their own: an address operand they
+        differ in, an operand not fixed (a patched one, each copy's own) or a computed jump.
+        Copies alike in every address are one routine repeated."""
+        for t in region:
+            fs = [self.forms(pc) for pc in t if pc is not None]
+            if len(fs) < 2:
+                continue
+            for j, ((_, mode, opd), r) in enumerate(zip(*fs[0])):
+                if r.len > 1 and opd is None or r.ctrl[0] == "jmpind":
+                    return True
+                if mode in _ADDRESSED and r.ctrl[0] == "next" and len({f[0][j][2] for f in fs}) > 1:
+                    return True
+        return False
+
+    def entered(self, pcs, region):
+        """``(entries, region)``: copies entered at ``pcs`` with ``region`` (:meth:`region`),
+        their entries moved back while every copy's entry is entered from one instruction only
+        and the walk from those saves more (:func:`_saved`), still indexed (:meth:`indexed`)."""
         while all(len(self.pred.get(pc, ())) == 1 for pc in pcs):
             back = tuple(self.pred[pc][0] for pc in pcs)
-            wider = self.region(back, stops)
-            if _saved(len(pcs), wider) <= _saved(len(pcs), region):
+            wider = self.walk(back)
+            if _saved(len(pcs), wider) <= _saved(len(pcs), region) or not self.indexed(wider):
                 break
             pcs, region = back, wider
-        return region
+        return pcs, region
+
+    def leaders(self):
+        """The executed starts a class of copies may be entered at: the heads of straight runs
+        (:attr:`Graph.blocks`), the entries, the callees, each control instruction's
+        successors (:meth:`_succs`) and a call's return."""
+        out = set(self.ext)
+        for pc in self.graph.nodes:
+            if any(r.ctrl[0] != "next" for r in self.forms(pc)[1]):
+                out.update(self.succs(pc))
+                if any(r.ctrl[0] == "jsr" for r in self.forms(pc)[1]):
+                    out.add((pc + 3) & 0xFFFF)
+        return sorted(out & set(self.graph.forms) | set(self.graph.blocks))
 
 
 def _matched(near, pcs):
     """The tuples of ``near`` (each copy's neighbours) at one offset from each copy's
-    instruction ``pcs``, then the tuple of each copy's one other neighbour."""
+    instruction ``pcs``, then each copy's other neighbours paired in address order where every
+    copy has as many (a computed jump's targets, one per entry of its copy's table)."""
     offs = [{(q - pc) & 0xFFFF for q in ns} for pc, ns in zip(pcs, near)]
     common = set.intersection(*offs)
     out = [tuple((pc + d) & 0xFFFF for pc in pcs) for d in sorted(common)]
-    rest = [[q for q in ns if (q - pc) & 0xFFFF not in common] for pc, ns in zip(pcs, near)]
-    if all(len(r) == 1 for r in rest):
-        out.append(tuple(r[0] for r in rest))
+    rest = [sorted(q for q in ns if (q - pc) & 0xFFFF not in common) for pc, ns in zip(pcs, near)]
+    if len({len(r) for r in rest}) == 1:
+        out += zip(*rest)
     return out
 
 
 def _saved(n, region):
     """The instructions ``n`` copies of a routine of ``region`` save as one routine called
-    once per copy."""
-    return len(region) * (n - 1) - n
+    once per copy: those the copies hold less the routine's and a call per copy."""
+    held = sum(pc is not None for t in region for pc in t)
+    return held - len(region) - n
 
 
-def _widest(walk, h, partners, size):
-    """``(copies, region)`` of the most copies with head ``h`` walking ``size`` together
-    (``walk(copies)`` their region): from ``h`` and each of its ``partners``, the others added
-    nearest ``h`` first where the copies so joined still walk that far; the most copies, then
-    the furthest walking."""
-    best = None
-    near = sorted(partners, key=lambda q: (abs(q - h), q))
-    for p in near:
-        got = (tuple(sorted((h, p))),)
-        got += (walk(got[0]),)
-        for q in near:
-            if q not in got[0]:
-                more = tuple(sorted((*got[0], q)))
-                region = walk(more)
-                if len(region) >= size:
-                    got = (more, region)
-        if best is None or (len(got[0]), len(got[1])) > (len(best[0]), len(best[1])):
-            best = got
+def _widest(w, h, partners, size):
+    """``(copies, region)`` of the copies with head ``h`` saving the most (:func:`_saved`;
+    ``w.walk(copies)`` their region) that walk ``size`` together, indexed
+    (:meth:`_Walk.indexed`): from ``h``, each of its ``partners`` added in turn, the furthest
+    walking with ``h`` first, where the copies so joined save more; None where fewer than
+    three join."""
+    pair = {p: w.walk(tuple(sorted((h, p)))) for p in partners}
+    best, got = None, (h,)
+    for p in sorted(partners, key=lambda q: (-len(pair[q]), q)):
+        n = len(got) + 1
+        most = 0 if best is None else _saved(len(best[0]), best[1])
+        if best is not None and len(pair[p]) * (n - 1) - n <= most:
+            break
+        more = tuple(sorted((*got, p)))
+        region = w.walk(more)
+        if len(region) < size or not w.indexed(region):
+            continue
+        if len(got) < 2 or _saved(n, region) > most:
+            got = more
+            if n > 2:
+                best = (more, region)
     return best
 
 
 def _places(graph, mem, size):
-    """``{pc: tuple}``: the copies of each instruction of a class of copies (:func:`copies`)."""
+    """``{pc: tuple}``: the copies of each instruction of a class of copies (:func:`copies`),
+    None for a copy lacking it."""
     w = _Walk(graph, mem)
     shape = collections.defaultdict(list)
-    for pc in graph.blocks:
+    for pc in w.leaders():
         shape[tuple(f[:2] for f in w.forms(pc)[0])].append(pc)
 
     def run(pc):
@@ -628,39 +770,39 @@ def _places(graph, mem, size):
 
     classes = []
     for alike in shape.values():
-        walk = functools.cache(functools.partial(w.entered, stops=frozenset(alike)))
-
         partners = collections.defaultdict(list)
         for i, a in enumerate(alike):
             for b in alike[i + 1 :]:
-                if len(walk((a, b))) >= size:
-                    partners[a].append(b)
-                    partners[b].append(a)
-                    if len(run(a)) >= size and run(a) == run(b):
-                        classes.append(((a, b), list(zip(graph.block(a), graph.block(b)))))
+                if len(w.region((a, b), limit=size)) < size:
+                    continue
+                partners[a].append(b)
+                partners[b].append(a)
+                if {a, b} <= graph.blocks.keys() and size <= len(run(a)) and run(a) == run(b):
+                    classes.append(((a, b), list(zip(graph.block(a), graph.block(b)))))
         for h, ps in partners.items():
-            got = _widest(walk, h, ps, size)
-            if len(got[0]) > 2:
-                classes.append(got)
+            got = _widest(w, h, ps, size)
+            if got is not None:
+                classes.append(w.entered(*got))
     place = {}
-    for _, region in sorted(classes, key=lambda c: (-len(c[0]), -len(c[1]), c[0])):
+    for _, region in sorted(classes, key=lambda c: (-_saved(len(c[0]), c[1]), c[0])):
         for t in region:
-            if not any(pc in place for pc in t):
-                place.update((pc, t) for pc in t)
+            if not any(pc in place for pc in t if pc is not None):
+                place.update((pc, t) for pc in t if pc is not None)
     return place
 
 
 def copies(graph, mem, keys, size=COPY):
     """``{key: [key]}``: the sites ``keys`` (``(pc, store)``) whose instructions are copies of
-    one place of one routine, each with every copy of it, and of one store kind. Copies are
-    walked in lockstep (:meth:`_Walk.entered`) from heads of straight runs
-    (:attr:`Graph.blocks`) of one opcode up to the next such head, alike up to address
-    operands affine in the copy index or in their own code, for at least ``size``
-    instructions: the most copies of each head (:func:`_widest`) where three or more; two
-    copies alone do not show their operands are one family, so a pair is only its heads'
-    straight runs, of the same opcodes and at least ``size`` long. A site takes its place in
-    the class of the most copies walking to it, then the furthest walking. The places are
-    kept on the graph (``copy_places``) per ``size``."""
+    one place of one routine, each with every copy of it, and of one store kind (docs/flow.md).
+    Copies are walked in lockstep (:meth:`_Walk.region`) from leaders of one opcode
+    (:meth:`_Walk.leaders`) over the code's successors, an instruction only some copies have
+    kept for those, alike up to address operands affine in the copy index or in each copy's
+    own code, for at least ``size`` instructions, holding state of their own
+    (:meth:`_Walk.indexed`): per head the copies saving the most (:func:`_widest`) where
+    three or more; two copies alone do not show their operands are one family, so a pair is
+    only its heads' straight runs, of the same opcodes and at least ``size`` long. A site takes
+    its place in the class saving the most. The places are kept on the graph
+    (``copy_places``) per ``size``."""
     if size not in graph.copy_places:
         graph.copy_places[size] = _places(graph, mem, size)
     place = graph.copy_places[size]

@@ -140,20 +140,38 @@ instruction as another opcode form over the same operand bytes.
 Two analyses over a program's code: `copies(graph, mem, keys, size=COPY)` groups the sites
 `keys` (`(pc, store)`) at one place of copies of one routine, as unrolled per-voice code is, and
 of one store kind. Copies are paired by the shape of the code around them, as deity-informant's
-instances are: a lockstep walk from heads of straight runs (`Graph.blocks`) of one opcode, over
-successors at one offset from each copy's instruction (a jump's or call's one other target
-paired with the others', a call's return). A tuple pairs where its instructions agree in each
-form's opcode and in which operands are fixed, call one `JSR` target, and each data address
-operand is affine in the copy index (`base + stride * k`, copies in address order) or lies at
-one offset from each copy's instruction (its own code). A tuple that does not pair, holds an
-instruction already walked, or holds another head of the entries' opcode (where the next copy
-of chained copies starts) ends the walk; entries move back while each copy's is entered from
-one instruction only and the walk from there saves more. Each head keeps the most copies that
-walk at least `COPY` instructions together, joined nearest first; three or more copies make a
-class, while two copies alone do not show their operands are one family, so a pair is only its
-heads' straight runs of the same opcodes, at least `COPY` long. A site takes its place in the
-class of the most copies reaching it, then the furthest walking; the places are kept on the
-graph (`copy_places`). `inductions(P)` gives `{(pc, store): (lo, hi)}` for the
+instances are:
+
+- **Leaders.** A walk starts from executed leaders of one opcode: heads of straight runs
+  (`Graph.blocks`), entries, callees, the successors of each control instruction and a call's
+  return.
+- **The walk.** It moves in lockstep over the code's successors at one offset from each copy's
+  instruction: a branch's two sides and a `JMP`'s target from the operand, so a side one
+  copy's runs never take still pairs, and a return's or computed jump's from the executed
+  edges. The other targets pair in address order where every copy has as many (a computed
+  jump's, one per entry of its copy's table); a call is followed by its return.
+- **Pairing.** A tuple pairs where its instructions agree in each form's opcode, in which
+  operands are fixed and in a `JSR`'s target. Where they differ in an instruction only some
+  copies have (two opcodes, a straight one leaving the stack alone in some copies, past which
+  they resume at the others' opcode), the instruction is kept for those copies.
+- **Exits.** A tuple that does not pair, holds an instruction already walked, or past the
+  entries holds an entry or callee ends the walk.
+- **Alignment.** Each data address operand of a walk of three or more copies must be affine
+  in the copy index (`base + stride * k`, copies in address order), at one offset from each
+  copy's instruction, or in each copy's own code; the tuples that are not are left out and the
+  walk taken again.
+- **Classes.** A class holds state of its own: an address its copies differ in, an operand not
+  fixed or a computed jump; copies alike in every address are one routine repeated. Per head,
+  partners are added furthest walking first while the copies save more (the instructions they
+  hold less the routine's and a call per copy), walking at least `COPY` instructions; three or
+  more copies make a class. Entries then move back while each copy's is entered from one
+  instruction only and the walk from there saves more. Two copies alone do not show their
+  operands are one family, so a pair is only its heads' straight runs of the same opcodes, at
+  least `COPY` long.
+- **Places.** A site takes its place in the class saving the most; the places are kept on the
+  graph (`copy_places`).
+
+`inductions(P)` gives `{(pc, store): (lo, hi)}` for the
 indexed accesses whose index is a loop induction the code bounds (stepped by constants around
 a cycle that starts from immediates, its exit tested on it), with the facts' index range. It
 reads a program's reaching definitions (*Programs*).

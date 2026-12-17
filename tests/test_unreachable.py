@@ -336,6 +336,104 @@ def test_copies_pair_sites_of_per_voice_code_by_its_shape():
     assert got[dec[0]] == dec and not set(sta) & set(got)
 
 
+def _ran(graph, ran):
+    """``graph`` cut to the instructions ``ran`` and the edges between them, as certified runs
+    give it (:meth:`.Graph.of_facts`)."""
+    succ = {pc: [q for q in graph.succ.get(pc, ()) if q in ran] for pc in ran}
+    forms = {pc: graph.forms[pc] for pc in ran}
+    return F_graph.Graph(sorted(ran), succ, graph.entries, forms)
+
+
+def _chained(flags):
+    """Copies chained by ``JMP``, each testing its own immediate (``flags[k]``, the patched
+    ``s{k}``) and adding to a patched operand on one side, then stepping its own patched
+    operand ``t{k}`` and storing it to its own SID register; the last copy returns."""
+    src = "play:\n"
+    for k, flag in enumerate(flags):
+        nxt = f"JMP c{k + 1}" if k + 1 < len(flags) else "RTS"
+        src += (
+            f"c{k}:\ns{k}:     LDA #${flag:02X}\n        AND #$04\n        BEQ m{k}\n"
+            f"u{k}:     LDA #$10\n        CLC\n        ADC #$07\n        STA u{k}+1\n"
+            f"m{k}:\nt{k}:     LDA #$20\n        CLC\n        ADC #$12\n        STA t{k}+1\n"
+            f"        STA ${0xD400 + 7 * k:04X}\n        {nxt}\n"
+        )
+    img, lab = assemble(src)
+    n = len(flags)
+    patched = {lab[f"{x}{k}"] + 1 for x in "sut" for k in range(n)}
+    starts = _decode(img, [lab["play"]])
+    graph = F_graph.Graph.of_lift(
+        bytes(img), starts, set(range(0x10000)) - patched, {}, {}, [], [lab["play"]]
+    )[0]
+    skip = {
+        q for k, flag in enumerate(flags) if not flag & 4 for q in range(lab[f"u{k}"], lab[f"m{k}"])
+    }
+    return _ran(graph, starts - skip), bytes(img), lab
+
+
+def test_copies_pair_copies_entered_by_jumps_whose_runs_take_other_sides():
+    """Copies entered by ``JMP``, whose certified runs take other sides of a branch on a
+    per-copy immediate, pair the stores of their own patched operands past it over the code
+    of the sides no run takes; a store only one copy runs pairs nothing."""
+    graph, m, lab = _chained((0x22, 0x34, 0xC0))
+    sta = [(lab[f"t{k}"] + 5, True) for k in range(3)]
+    one = (lab["u1"] + 5, True)
+    got = F_graph.copies(graph, m, sta + [one])
+    assert got[sta[0]] == sta and one not in got
+
+
+def _voices_with_extra(extra):
+    """Per-voice copies chained by ``JMP``, voice ``k`` testing its own byte with a
+    ``CMP #k`` only where ``extra[k]``; each dispatches through its own vector to one of two
+    handlers past every copy that patch its operand ``v{k}`` (copies of unequal size, so the
+    stores' addresses are no line in the voice) and jump back."""
+    src = "play:\n"
+    for k, cmp in enumerate(extra):
+        src += f"v{k}:     LDA #$01\n        STA ${0xD400 + 7 * k:04X}\n        LDA $30\n"
+        src += f"        CMP #${k:02X}\n" if cmp else ""
+        src += f"        BNE n{k}\nj{k}:     JMP (w{k})\nn{k}:     LDA $31\n"
+        src += f"        STA ${0xD401 + 7 * k:04X}\n        JMP v{k + 1}\n"
+    src += f"v{len(extra)}:     RTS\n"
+    for k in range(len(extra)):
+        back = f"n{k}"
+        src += f"a{k}:     LDA #$02\n        STA v{k}+1\n        JMP {back}\n"
+        src += f"b{k}:     LDA #$03\n        STA v{k}+1\n        NOP\n        JMP {back}\n"
+    src += "".join(f"w{k}:    .byte 0, 0\n" for k in range(len(extra)))
+    img, lab = assemble(src)
+    n = len(extra)
+    jumps = {lab[f"j{k}"]: [lab[f"a{k}"], lab[f"b{k}"]] for k in range(n)}
+    patched = {lab[f"v{k}"] + 1 for k in range(n)}
+    starts = _decode(img, [lab["play"]]) | {
+        lab[f"{x}{k}"] + d for x in "ab" for k in range(n) for d in (0, 2, 5)
+    }
+    starts |= {lab[f"b{k}"] + 6 for k in range(n)}
+    graph = F_graph.Graph.of_lift(
+        bytes(img), starts, set(range(0x10000)) - patched, jumps, {}, [], [lab["play"]]
+    )[0]
+    return graph, bytes(img), lab
+
+
+def test_copies_pair_copies_one_lacks_an_instruction_of_and_their_handlers():
+    """Copies of which one lacks an instruction the others have pair past it, and on through a
+    computed jump's targets in address order into handlers that store each copy's own patched
+    operand: addresses in each copy's own code though no line in the voice; copies alike in
+    every address, one routine repeated, pair nothing."""
+    graph, m, lab = _voices_with_extra((False, True, True))
+    sta = [(lab[f"{x}{k}"] + 2, True) for x in "ab" for k in range(3)]
+    after = [(lab[f"n{k}"] + 2, True) for k in range(3)]
+    got = F_graph.copies(graph, m, sta + after)
+    assert got[sta[0]] == sta[:3] and got[sta[3]] == sta[3:]
+    assert got[after[0]] == after
+    rep = "LDA $96\n        AND #$20\n        BEQ {0}\n        INY\n        LDA ($FB),Y\n{0}:  "
+    src = "play:   LDY #0\n" + "".join(rep.format(f"e{k}") for k in range(3)) + "RTS\n"
+    img, lab = assemble(src)
+    starts = _decode(img, [lab["play"]])
+    graph = F_graph.Graph.of_lift(
+        bytes(img), starts, set(range(0x10000)), {}, {}, [], [lab["play"]]
+    )[0]
+    loads = [(lab[f"e{k}"] - 2, False) for k in range(3)]
+    assert not F_graph.copies(graph, bytes(img), loads)
+
+
 def test_a_callee_no_start_decodes_may_write_any_register():
     """``callee_writes`` gives a callee the graph has no forms for (code copied there at run
     time) every register; a decoded one only those it writes."""
