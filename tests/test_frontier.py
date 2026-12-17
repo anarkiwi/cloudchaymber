@@ -157,6 +157,20 @@ c:      RTS
     }
 
 
+def test_unreachable_of_only_the_sides_asked_for():
+    """With ``only`` the proof covers those sides alone, each as it does among all of them;
+    with none asked for it proves nothing."""
+    img, lab, executed, edges, P = _run()
+    stored = set(P.stored) | {0xFB, 0xFC, 0xFD}
+    args = (img, executed, edges, [lab["play"]])
+    every = F.unreachable(*args, stored=stored, fixed=())
+    sides = {(f.branch, f.target) for f in F.frontier(img, executed, edges)}
+    for side in sides:
+        got = F.unreachable(*args, stored=stored, fixed=(), only={side})
+        assert got == {k: v for k, v in every.items() if k == side}
+    assert not F.unreachable(*args, stored=stored, fixed=(), only=set())
+
+
 #: A routine called once per voice index tests a bit of its voice's byte of a table play never
 #: stores; the byte between the voices has the bit set, so only the index's values fix it.
 VOICES = """
@@ -763,6 +777,20 @@ def test_stored_bits_prove_a_bit_no_store_sets():
     held = F.stored_bits(*args, stored=stored, fetches=fetches, fixed=())
     assert held[lab["mask"] + 1] == 1 << 0x3F | 1 << 0xFF and held[0xFC] == ByteSet.top
     assert not F.unreachable(*args, stored=stored, held=held, fetches=fetches, fixed=())
+
+
+def test_stored_bits_from_a_start_reach_the_same_bounds():
+    """Bounds started from an earlier result, from the start values alone, or with a value no
+    store leaves in a byte reach the bounds the start values reach: the result is what the
+    stores leave."""
+    (img,), lab, executed, edges, stored = _facts(MASKED)
+    args = (img, executed, edges, [lab["play"]])
+    cold = F.stored_bits(*args, stored=stored, fixed=())
+    assert F.stored_bits(*args, stored=stored, fixed=(), start=cold) == cold
+    first = {a: 1 << img[a] for a in cold}
+    assert F.stored_bits(*args, stored=stored, fixed=(), start=first) == cold
+    more = F.stored_bits(*args, stored=stored, fixed=(), start={0xFC: 1 << 0x80})
+    assert more == cold and not more[0xFC] >> 0x80 & 1
 
 
 def test_stored_bits_skip_code_no_path_reaches():
