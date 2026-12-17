@@ -137,9 +137,23 @@ rest. `store_bytes(mem, starts, fetches=None)` marks the bytes the decoded store
 base; not indirect, stack or unstable stores), and `successors(m, a, op=)` decodes one
 instruction as another opcode form over the same operand bytes.
 
-Two analyses over a program's code: `copies(graph, mem, keys, size=COPY)` pairs the sites
-`keys` (`(pc, store)`) at one place of straight runs (`Graph.block`) of the same opcodes, at
-least `COPY` long, and one store kind; `inductions(P)` gives `{(pc, store): (lo, hi)}` for the
+Two analyses over a program's code: `copies(graph, mem, keys, size=COPY)` groups the sites
+`keys` (`(pc, store)`) at one place of copies of one routine, as unrolled per-voice code is, and
+of one store kind. Copies are paired by the shape of the code around them, as deity-informant's
+instances are: a lockstep walk from heads of straight runs (`Graph.blocks`) of one opcode, over
+successors at one offset from each copy's instruction (a jump's or call's one other target
+paired with the others', a call's return). A tuple pairs where its instructions agree in each
+form's opcode and in which operands are fixed, call one `JSR` target, and each data address
+operand is affine in the copy index (`base + stride * k`, copies in address order) or lies at
+one offset from each copy's instruction (its own code). A tuple that does not pair, holds an
+instruction already walked, or holds another head of the entries' opcode (where the next copy
+of chained copies starts) ends the walk; entries move back while each copy's is entered from
+one instruction only and the walk from there saves more. Each head keeps the most copies that
+walk at least `COPY` instructions together, joined nearest first; three or more copies make a
+class, while two copies alone do not show their operands are one family, so a pair is only its
+heads' straight runs of the same opcodes, at least `COPY` long. A site takes its place in the
+class of the most copies reaching it, then the furthest walking; the places are kept on the
+graph (`copy_places`). `inductions(P)` gives `{(pc, store): (lo, hi)}` for the
 indexed accesses whose index is a loop induction the code bounds (stepped by constants around
 a cycle that starts from immediates, its exit tested on it), with the facts' index range. It
 reads a program's reaching definitions (*Programs*).

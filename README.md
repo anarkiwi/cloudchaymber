@@ -11,7 +11,8 @@ Part of the stack described in deity-informant's [docs/stack.md](https://github.
   functions, checked against the templates.
 - `cloudchaymber.flow`: opcode roles and dependences, lattices, control-flow graphs (static
   successors, control dependence, the bytes of executed instructions and of decoded stores,
-  copies of straight runs, bounded loop inductions), a dataflow solver and memory oracles.
+  copies of unrolled code by its shape, bounded loop inductions), a dataflow solver and memory
+  oracles.
 - `cloudchaymber.ranges`: the bytes each indexed instruction's index may hold, by the code or
   in certified runs.
 - `cloudchaymber.frontier`: the code runs have not reached, the branch sides unreachable by
