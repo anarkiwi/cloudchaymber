@@ -298,6 +298,44 @@ def test_copies_pair_sites_at_one_place_of_identical_runs():
     assert not F_graph.copies(graph, m, keys, size=6)
 
 
+def _voices(sid):
+    """Three per-voice copies chained by falling through, each counting its own patched
+    operand (``LDA #``) down in a two-instruction run and reloading it, its register at
+    ``sid[k]``; the last copy ends the routine."""
+    src = "play:   LDX #0\n"
+    for k, reg in enumerate(sid):
+        src += (
+            f"v{k}:     LDA #$FF\n        BMI s{k}\n        DEC v{k}+1\n        BPL n{k}\n"
+            f"s{k}:     LDA ${reg:04X}\n        STA ${0x2000 + reg - sid[0]:04X}\n"
+            f"n{k}:     LDA #$0F\n        STA v{k}+1\n"
+        )
+    img, lab = assemble(src + "        RTS\n")
+    m = bytes(img)
+    patched = {lab[f"v{k}"] + 1 for k in range(len(sid))}
+    starts = _decode(img, [lab["play"]])
+    constant = set(range(0x10000)) - patched
+    graph = F_graph.Graph.of_lift(m, starts, constant, {}, {}, [], [lab["play"]])[0]
+    return graph, m, lab
+
+
+def test_copies_pair_sites_of_per_voice_code_by_its_shape():
+    """Per-voice copies of a routine pair the sites at one place of them, through runs too
+    short to pair alone, each copy's own patched operand one field; an address operand not
+    affine in the copy index leaves its sites out, two copies alone being no family."""
+    graph, m, lab = _voices((0xD400, 0xD407, 0xD40E))
+    dec = [(lab[f"v{k}"] + 4, s) for k in range(3) for s in (False, True)]
+    sta = [(lab[f"s{k}"] + 3, True) for k in range(3)]
+    got = F_graph.copies(graph, m, dec + sta)
+    assert got[dec[0]] == dec[0::2] and got[dec[1]] == dec[1::2]
+    assert got[sta[0]] == sta
+    assert not F_graph.copies(graph, m, dec, size=40)
+    graph, m, lab = _voices((0xD400, 0xD407, 0xD409))
+    sta = [(lab[f"s{k}"] + 3, True) for k in range(3)]
+    dec = [(lab[f"v{k}"] + 4, False) for k in range(3)]
+    got = F_graph.copies(graph, m, sta + dec)
+    assert got[dec[0]] == dec and not set(sta) & set(got)
+
+
 def test_a_callee_no_start_decodes_may_write_any_register():
     """``callee_writes`` gives a callee the graph has no forms for (code copied there at run
     time) every register; a decoded one only those it writes."""
