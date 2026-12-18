@@ -71,14 +71,24 @@ byte the program does not model (another load, a patched operand): that output i
 input, built in one vectorised pass and cached.
 
 `semantics.image(op, sets)` maps value sets of the inputs (a byte's a 256-bit int, a flag's two
-bits) to each output's values by indexing the tables with the sets' members, and gives each
+bits) to each output's values over every combination of the sets' members, and gives each
 branch flag's preimages: per flag `C`, `Z`, `N`, `V` the opcode sets and register it relates to
 (the register it writes from the same inputs, or reads and leaves), the register's values
 where the flag ends 0 and where it ends 1. A branch on the flag keeps the register's values on
 each edge exactly. Input combinations past `semantics.LIMIT` give every value. The index-range
 analysis (`ranges`) transfers every opcode by its image; `tests/test_flow_semantics.py` checks
-each table against a concrete run of the opcode's P-Code. `semantics.member_images(op, out,
-sets, k)` gives in one evaluation the output's values per member of input `k`'s set held alone:
+each table against a concrete run of the opcode's P-Code. The image is native
+(`_native.Image`, cloudchaymber-sem's `image`): one per value semantics, from its compiled
+steps. An output or relation over at most `semantics.TABLE` combinations is read from a table
+once the combinations it has evaluated without one reach a quarter of the table's. The tables
+come from one columnar run of the steps over every combination, flags as the leading axes, and
+keep per row the codes over the last byte axis's every value. Otherwise each combination of
+the members runs the steps once for every output and relation over the same inputs.
+`semantics.outputs(op, out, many)` gives one output's values for each of many input
+tuples in one call, and `tests/test_flow_semantics.py` checks every opcode's image against a
+numpy brute force. `tools/image_calls.py` records a descent's images and replays them cold,
+timed and checked against an earlier replay. `semantics.member_images(op, out, sets, k)` gives
+the output's values per member of input `k`'s set held alone:
 a value related through a shared root takes one image per root byte, and `ranges` keeps each
 byte's image per opcode, output, input and the other inputs' sets, across roots and calls.
 `ranges` also keeps, per graph (the last `ranges.MEMOS` graphs, equal graphs one), each
@@ -196,7 +206,10 @@ gives the fixpoint of `transfer(node, state) -> [(tag, out)]` (one out-state per
 `refine(node, tag, successor, out, state)` (None: the edge is infeasible). `calls`
 (`Summaries(enter, leave, unknown)`) starts each callee from every call's state and returns
 its joined exit; a caller's return is requeued only when a callee's exit changes. Widening is
-off unless asked: the fixpoints are the least. Orders: `rpo` (a priority worklist in reverse
+off unless asked: the fixpoints are the least. `stop=(nodes, until)` ends the solve once
+`until(node, state)` holds of a state joined at one of `nodes`. Its states are then partial,
+each below the fixpoint's in a lattice whose join only adds, so a fact of a partial state that
+only grows with the join holds of the fixpoint's. Orders: `rpo` (a priority worklist in reverse
 postorder), `fifo`, `lifo` (a stack of every change); `orphans` starts every node no
 reached node leads to, again after each fixpoint. The `Result` gives `IN`, `edge(node,
 successor)`, `exit` per callee and `stats`, the steps per node.

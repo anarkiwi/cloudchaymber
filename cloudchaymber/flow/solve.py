@@ -64,10 +64,15 @@ def solve(  # pylint: disable=too-many-arguments
     widen=False,
     order="rpo",
     orphans=None,
+    stop=None,
 ):
     """The fixpoint (:class:`Result`) of ``transfer`` over ``graph`` from ``init`` ``{node:
     state}``, ``direction`` forward or backward, ``calls`` :class:`Summaries`, ``widen`` at
-    loop heads, ``order`` rpo, fifo or lifo, ``orphans`` the state of unreached nodes."""
+    loop heads, ``order`` rpo, fifo or lifo, ``orphans`` the state of unreached nodes.
+    ``stop`` ``(nodes, until)`` ends the solve early, its states partial, once ``until(n,
+    state)`` is true of the state joined at one of ``nodes``: each state a join of those
+    before, a fact that holds of a partial one holds of the fixpoint's where it grows with
+    the join."""
     if direction == "backward":
         graph = graph.reversed()
     refine = _same if refine is None else refine
@@ -77,7 +82,17 @@ def solve(  # pylint: disable=too-many-arguments
             callers[f].add(n)
     callers = {f: list(ns) for f, ns in callers.items()}
     IN, exit_, steps = _flow().solve(
-        graph, lattice, transfer, init, refine, calls, widen, order, orphans, callers
+        graph,
+        lattice,
+        transfer,
+        init,
+        refine,
+        calls,
+        widen,
+        order,
+        orphans,
+        callers,
+        None if stop is None else (frozenset(stop[0]), stop[1]),
     )
     stats = collections.Counter(dict(steps))
     return Result(IN, exit_, stats, transfer, refine, lattice.join)

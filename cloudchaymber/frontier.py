@@ -343,20 +343,40 @@ def _ranges_proof(image, executed, edges, entries, args, only=None, targets=None
     )
     out = {}
     for sides, var, graph in groups:
-        if not sides:
-            continue
-        before = analyse(
-            _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
-        )
+        asked = {}
         for f in sides:
             if f.taken is None or OPCODES[image[f.branch]][1] != "rel":
                 continue
             flag, value = TAKEN[OPCODES[image[f.branch]][0]]
-            want = value if f.taken else 1 - value
-            got = before.get(f.branch)
+            asked[(f.branch, f.target)] = (flag, value if f.taken else 1 - value)
+        if not asked:
+            continue
+        code_ = _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
+        before = analyse(code_, stop=_refuted(asked))
+        for (branch, target), (flag, want) in asked.items():
+            got = before.get(branch)
             if got is not None and not got.flags[_FLAGS.index(flag)] >> want & 1:
-                out[(f.branch, f.target)] = _why(flag, want, f.branch)
+                out[(branch, target)] = _why(flag, want, branch)
     return out
+
+
+def _refuted(asked):
+    """``(branches, until)`` ending an analysis once each side of ``asked`` (``{(branch,
+    target): (flag, value)}``) has its flag's value possible before its branch: a value a
+    state's flags allow the fixpoint's do too, so no side is left to prove."""
+    left = {}
+    for (branch, _), (flag, want) in asked.items():
+        left.setdefault(branch, set()).add((_FLAGS.index(flag), want))
+
+    def until(n, s):
+        got = {(f, w) for f, w in left.get(n, ()) if not s.flags[f] >> w & 1}
+        if got:
+            left[n] = got
+        else:
+            left.pop(n, None)
+        return not left
+
+    return frozenset(left), until
 
 
 def _why(flag, want, branch):

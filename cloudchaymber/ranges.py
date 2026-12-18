@@ -650,15 +650,13 @@ def _images_out(op, n, sets, v, rid, live, linked):
         xs = {x for _, x in pairs}
         ones = [x for x in xs if not x & (x - 1)]
         img = _member_images(op, n, k, sets, ones) if ones else {}
-        got, acc = {}, 0
+        many = [x for x in xs if x & (x - 1)]
+        got = dict(zip(many, S.outputs(op, n, [_with(sets, k, x) for x in many])))
+        got.update((x, img[x]) for x in ones)
+        acc = 0
         for x in xs:
-            if x & (x - 1):
-                ins[k] = x
-                g = _image(op, tuple(ins))[0][n] & v
-            else:
-                g = img[x] & v
-            got[x] = g
-            acc |= g
+            got[x] &= v
+            acc |= got[x]
         return rid, {r: got[x] for r, x in pairs}, acc
     groups = {}
     first, rest = linked[0][1], [e for _, e in linked[1:]]
@@ -668,16 +666,24 @@ def _images_out(op, n, sets, v, rid, live, linked):
         got = (x, *(e.get(r, 0) for e in rest))
         if all(got):
             groups[got] = groups.get(got, 0) | 1 << r
-    out, acc = {}, 0
-    for got, rs in groups.items():
+    many = []
+    for got in groups:
         ins = list(sets)
         for (k, _), x in zip(linked, got):
             ins[k] = x
-        img = _image(op, tuple(ins))[0][n] & v
+        many.append(tuple(ins))
+    out, acc = {}, 0
+    for rs, img in zip(groups.values(), S.outputs(op, n, many)):
+        img &= v
         acc |= img
         for r in BYTES.members(rs):
             out[r] = img
     return rid, out, acc
+
+
+def _with(sets, k, x):
+    """``sets`` with input ``k``'s set ``x``."""
+    return sets[:k] + (x,) + sets[k + 1 :]
 
 
 def _registers(s, o, code):
@@ -1057,9 +1063,10 @@ def _calls(code):
     )
 
 
-def solved(code, orphans=True):
+def solved(code, orphans=True, stop=None):
     """The fixpoint (:class:`.flow.solve.Result`) of the analysis over ``code``; ``orphans``
-    whether an instruction no modelled edge reaches starts knowing nothing."""
+    whether an instruction no modelled edge reaches starts knowing nothing; ``stop`` ends it
+    early (:func:`.flow.solve.solve`)."""
     return solve(
         code.graph,
         code.memo,
@@ -1068,14 +1075,16 @@ def solved(code, orphans=True):
         refine=_refine(code),
         calls=_calls(code),
         orphans=top(None, code.unknown_d) if orphans else None,
+        stop=stop,
     )
 
 
-def analyse(code, orphans=True):
+def analyse(code, orphans=True, stop=None):
     """``{pc: State}``: what holds before each instruction of :class:`Code` ``code`` on every
     path from its entries; an instruction no modelled edge reaches knows nothing (absent where
-    not ``orphans``), one whose edges no value takes is absent."""
-    return solved(code, orphans).IN
+    not ``orphans``), one whose edges no value takes is absent. ``stop`` ends it early, the
+    states partial (:func:`.flow.solve.solve`): each state's flags only grow as it solves."""
+    return solved(code, orphans, stop).IN
 
 
 def index_ranges(code, IN=None):

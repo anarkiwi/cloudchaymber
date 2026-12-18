@@ -72,7 +72,10 @@ base) and the bool mask `written` (the runs' stores, an indirect store's targets
 
 ### The value-range proof
 
-The proof is the value-set analysis of `cloudchaymber.ranges`. With no `held`, `fixed` or
+The proof is the value-set analysis of `cloudchaymber.ranges`, one solve per group of sides.
+A state's flags only grow as the solve joins, so a group's solve stops once every side it is
+asked has its flag's value possible before its branch: none is left to prove, and the result
+is the whole fixpoint's. With no `held`, `fixed` or
 `reads` (the default) only the code decides a side, as deity-informant's docs/stack.md
 defines unreachable; with them, it also holds those bytes to their values:
 

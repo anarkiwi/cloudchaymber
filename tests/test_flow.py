@@ -152,6 +152,25 @@ def test_the_rpo_order_steps_each_node_of_a_loop_at_most_twice():
     assert max(res.stats.values()) <= 2
 
 
+def test_a_solve_stops_once_a_watched_state_satisfies_its_condition():
+    """``stop`` ends the solve as soon as a state joined at a watched node satisfies the
+    condition, its states a part of the fixpoint's; never satisfied, the fixpoint is whole."""
+    seen = []
+
+    def until(n, s):
+        seen.append((n, s))
+        return s & 1 << 1 != 0
+
+    part = solve(LOOP, Bits(), _gen, {0: 0}, stop=([2], until))
+    full = solve(LOOP, Bits(), _gen, {0: 0})
+    assert seen == [(2, 0b011)] and 3 not in part.IN
+    assert all(part.IN[n] & ~full.IN[n] == 0 for n in part.IN)
+    never = solve(LOOP, Bits(), _gen, {0: 0}, stop=([3], lambda n, s: False), orphans=1 << 9)
+    assert never.IN == solve(LOOP, Bits(), _gen, {0: 0}, orphans=1 << 9).IN
+    halted = solve(LOOP, Bits(), _gen, {0: 0}, stop=([0], lambda n, s: True), orphans=1 << 9)
+    assert halted.IN == {0: 0}
+
+
 def test_a_backward_solve_runs_over_the_reversed_edges():
     """Backward, each node sees the nodes it leads to (liveness-like)."""
     res = solve(LOOP, Bits(), _gen, {3: 0}, "backward")
