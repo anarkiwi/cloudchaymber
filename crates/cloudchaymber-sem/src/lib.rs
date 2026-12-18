@@ -14,6 +14,7 @@ use cloudchaymber_pcode::{CtrlKind, Op, Opc, Slot, Space, Template, Vn};
 #[rustfmt::skip]
 mod names_gen;
 pub mod image;
+pub mod vsa;
 
 pub use names_gen::{OPCODES, REGISTERS};
 
