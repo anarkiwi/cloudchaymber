@@ -121,27 +121,29 @@ def stops(path, only=None, every=7, after=(1, 5, 40)):
     return 1 if bad else 0
 
 
-def main(argv=None):
-    """Command line."""
+def _parser():
+    """The command line's parser: a subcommand per check, each over a calls pickle."""
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("record")
     r.add_argument("out")
     r.add_argument("sids", nargs="+")
-    p = sub.add_parser("replay")
-    p.add_argument("calls")
-    p.add_argument("--only", help="the analyses to replay, e.g. 0,3,5-9")
-    p.add_argument("--python", action="store_true", help="by the Python transfers")
-    p.add_argument("--slowest", type=int, default=0, help="list the N slowest solves")
-    s = sub.add_parser("stops")
-    s.add_argument("calls")
-    s.add_argument("--only", help="the analyses to stop, e.g. 0,3,5-9")
-    s.add_argument("--every", type=int, default=7, help="watch every N-th branch")
-    args = ap.parse_args(argv)
+    for cmd in ("replay", "stops"):
+        p = sub.add_parser(cmd)
+        p.add_argument("calls")
+        p.add_argument("--only", help="the analyses to take, e.g. 0,3,5-9")
+    sub.choices["replay"].add_argument("--python", action="store_true", help="by Python")
+    sub.choices["replay"].add_argument("--slowest", type=int, default=0, help="the N slowest")
+    sub.choices["stops"].add_argument("--every", type=int, default=7, help="every N-th branch")
+    return ap
+
+
+def main(argv=None):
+    """Command line."""
+    args = _parser().parse_args(argv)
     sys.setrecursionlimit(100_000)
     if args.cmd == "record":
-        record(args.out, args.sids)
-        return 0
+        return record(args.out, args.sids) or 0
     if args.cmd == "stops":
         return stops(args.calls, args.only, args.every)
     return replay(args.calls, args.only, not args.python, args.slowest)

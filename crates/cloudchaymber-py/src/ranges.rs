@@ -127,6 +127,9 @@ impl<'py> Forms<'py> {
             Some(o) if !o.is_none() => Some(addr(&o)?),
             _ => None,
         };
+        if mode == "imm" && opd.is_some_and(|o| o > 0xFF) {
+            return Err(unsupported("immediate past a byte"));
+        }
         let key = (mn.clone(), mode.clone(), opd);
         if let Some(&k) = self.keys.get(&key) {
             return Ok(k);
@@ -272,7 +275,10 @@ fn memory(m: &Bound<'_, PyAny>) -> PyResult<Memory> {
     Ok(Memory {
         consts: consts
             .iter()
-            .map(|(k, v)| Ok((addr(&k)?, v.extract::<u32>()?)))
+            .map(|(k, v)| match v.extract::<u8>() {
+                Ok(b) => Ok((addr(&k)?, b as u32)),
+                Err(_) => Err(unsupported("constant past a byte")),
+            })
             .collect::<PyResult<_>>()?,
         values: sets_by(&m.getattr(intern!(py, "values"))?)?,
         rows,

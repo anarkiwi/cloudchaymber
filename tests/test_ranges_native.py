@@ -159,3 +159,17 @@ def test_an_until_s_exception_ends_the_solve_without_a_python_one():
     with pytest.raises(NotImplementedError):
         SOLVED(code, True, (frozenset(code.graph.nodes), until))
     assert len(calls) == 1
+
+
+def test_a_node_past_the_native_ids_is_solved_in_python():
+    """A node the native analysis takes no id for raises NotImplementedError there, and the
+    analysis is Python's."""
+    code = test_ranges._held("mask", 0xFF)
+    far = 1 << 40
+    code.graph.nodes.append(far)
+    code.graph.forms[far] = [("NOP", "impl", None)]
+    with pytest.raises(NotImplementedError):
+        ranges._native_solved(code, True, None)  # pylint: disable=protected-access
+    want = SOLVED(code, native=False)
+    assert far in want.IN
+    _same(SOLVED(code), want)
