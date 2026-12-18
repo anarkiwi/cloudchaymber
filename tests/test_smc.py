@@ -1,6 +1,9 @@
 """Static self-modification and computed-transfer targets by value sets
 (:mod:`cloudchaymber.vsa.smc`, :mod:`cloudchaymber.vsa.resolve`)."""
 
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 from asm import assemble
@@ -399,3 +402,129 @@ def test_view_load_unions_overlay_and_constants():
     view = View(const, m, {0x12: 1 << 7})
     assert bits(view.load(from_values([0x10, 0x11, 0x12], 2))).tolist() == [5, 6, 7]
     assert view.load(from_values([0x10, 0x13], 2)) == TOP8
+
+
+def _both(monkeypatch):
+    """Each run of :meth:`Tables._fresh` checked to be the native run (``Tables._native``)
+    and equal to the reference's (``Tables._fresh_py``), with its trace; the runs checked."""
+    runs = []
+
+    def checked(self, path, split=None, trace=None):
+        got = self._native(path, split, trace is not None)  # pylint: disable=protected-access
+        mine = None if trace is None else []
+        want = self._fresh_py(path, split, mine)  # pylint: disable=protected-access
+        assert got == (want, mine)
+        runs.append(path)
+        if trace is not None:
+            trace.extend(mine)
+        return want
+
+    resolve._RUNS.clear()  # pylint: disable=protected-access
+    monkeypatch.setattr(Tables, "_fresh", checked)
+    return runs
+
+
+def test_native_runs_are_the_reference_runs_of_resolved_transfers(monkeypatch):
+    runs = _both(monkeypatch)
+    lines = ["LDA $10", "CMP #3", "BCS out", "TAX", "LDA lo,X", "STA $20", "LDA hi,X"]
+    lines += ["STA $21", "jmp: JMP ($0020)", "out: RTS", *HANDLERS]
+    lo = [lambda lab, h=h: lab[h] & 0xFF for h in ("h0", "h1", "h2")]
+    hi = [lambda lab, h=h: lab[h] >> 8 for h in ("h0", "h1", "h2")]
+    got, labels = _resolve(lines, {"lo": lo, "hi": hi})
+    assert got[labels["jmp"]][0] == [labels["h0"], labels["h1"], labels["h2"]]
+    lines = ["LDA $10", "AND #1", "ASL A", "TAY", "LDA tbl+1,Y", "PHA", "LDA tbl,Y", "PHA"]
+    words = []
+    for h in ("h0", "h1"):
+        words += [lambda lab, h=h: (lab[h] - 1) & 0xFF, lambda lab, h=h: (lab[h] - 1) >> 8]
+    got, labels = _resolve([*lines, "rts: RTS", *HANDLERS], {"tbl": words})
+    assert got[labels["rts"]][0] == [labels["h0"], labels["h1"]]
+    lines = ["LDA $10", "AND #1", "TAX", "LDA $11", "STA lo,X", "LDA lo,X", "STA $20"]
+    lines += ["LDA hi,X", "STA $21", "jmp: JMP ($0020)", *HANDLERS]
+    got, labels = _resolve(lines, {"lo": lo[:2], "hi": hi[:2]})
+    assert got[labels["jmp"]] == ([], []) and len(runs) >= 6
+
+
+def _straight(lines, **pokes):
+    """``(tables, path)``: ``lines`` at ``ORG`` (then ``HANDLERS`` and a table ``tbl``) under
+    a resolver whose constants are the program's bytes, the path its instructions in order,
+    each with the kind of its edge to the next (``EXEC`` where none reaches it)."""
+    mem, labels = _image([*lines, "end: RTS", *HANDLERS, "tbl: .byte 1,2,3,4,5,6,7,8"], **pokes)
+    succ, owned = _decode(mem, [ORG])
+    image = np.zeros(0x10000, bool)
+    image[ORG : labels["tbl"] + 8] = True
+    image[0xFFFE:] = True
+    t = Tables(mem, succ, owned, image, {ORG}, set())
+    starts, a = [], ORG
+    while a < labels["end"]:
+        starts.append(a)
+        a += int(LEN[mem[a]])
+    path = []
+    for a, b in zip(starts, starts[1:]):
+        kinds = [k for k, x in successors(mem, a)[0] if x == b]
+        path.append((a, kinds[0] if kinds else 1))
+    return t, path + [(starts[-1], None)]
+
+
+PROGRAMS = {
+    "stack": ["LDX $10", "LDA tbl,X", "PHA", "LDA tbl+1,X", "PHA", "PHP", "PLP", "RTS"],
+    "brk": ["LDA $10", "AND #3", "SED", "SEI", "BRK"],
+    "rti": ["LDA $10", "PHA", "LDA tbl,Y", "PHA", "PHP", "RTI"],
+    "stores": ["LDX $10", "LDA #5", "STA $0300,X", "LDA $0305", "STA $0300,X", "LDY $11"]
+    + ["LDA ($20),Y", "STA ($22),Y", "LDA $0300", "LDA tbl,X", "JMP ($0020)"],
+    "decimal": ["SED", "LDA $10", "ADC $11", "SBC #3", "CLD", "LDX $12", "INX", "DEY"]
+    + ["ROL A", "ROR $13", "LSR $14,X", "ASL tbl,X", "BIT $15", "CMP #$40", "JMP ($0030)"],
+    "flags": ["LDA $10", "AND #7", "CMP #3", "BCS end", "TAX", "CPX #2", "BEQ end"]
+    + ["LDA tbl,X", "STA $20", "LDA tbl+4,X", "STA $21", "JMP ($0020)"],
+    "smc": ["LDA $10", "AND #1", "TAY", "LDA tbl,Y", "STA jmp+1", "STA br+1", "LDA $11"]
+    + ["br: BNE end", "jmp: JMP $0000"],
+    "pointer": ["LDA #$34", "STA $20", "LDA #$12", "STA $21", "LDY $10", "LDA ($20),Y"]
+    + ["LDX $11", "LDA ($30,X)", "LAX ($20),Y", "SAX $40", "DCP $41,X", "JMP ($02FF)"],
+    "illegal": ["LDA $10", "ANC #$0F", "TAX", "ALR #$3E", "ARR #$C0", "SBX #2", "LAS tbl,Y"]
+    + ["ISC $12", "SLO tbl,X", "RRA $13", "SHA $2000,Y", "TAS $2000,Y", "JMP ($0020)"],
+}
+
+
+@pytest.mark.parametrize("name", sorted(PROGRAMS))
+def test_native_runs_are_the_reference_runs_of_straight_line_code(name):
+    """Unsplit and traced, then split at each indexed load in turn."""
+    t, path = _straight(PROGRAMS[name], _0011=0x80, _0020=0x20, _0021=0x09)
+    trace = []
+    got = t._native(path, None, True)  # pylint: disable=protected-access
+    assert got == (t._fresh_py(path, None, trace), trace)  # pylint: disable=protected-access
+    assert len(trace) >= len(path) > 4
+    for i, (a, _) in enumerate(path):
+        if int(t.m[a]) in resolve._LOADS and resolve._MODE[int(t.m[a])] in resolve._INDEX:
+            split = {i: a}
+            got = t._native(path, split)  # pylint: disable=protected-access
+            assert got == (t._fresh_py(path, split), None)  # pylint: disable=protected-access
+
+
+def test_a_run_past_the_split_cap_gives_nothing_but_its_trace(monkeypatch):
+    t, path = _straight(["LDX $10", "LDA tbl,X", "STA $20", "LDA $11", "STA $21", "JMP ($0020)"])
+    want = t._run(path, {1: 0})  # pylint: disable=protected-access
+    assert len(want) == 256 and all(len(k) == 1 for k, _, _ in want)
+    monkeypatch.setattr(resolve, "SPLITS", 8)
+    got = t._native(path, {1: 0})  # pylint: disable=protected-access
+    assert (
+        got == (t._fresh_py(path, {1: 0}), None) and not got[0]
+    )  # pylint: disable=protected-access
+    trace = []
+    got = t._native(path, {1: 0}, True)  # pylint: disable=protected-access
+    assert (
+        got == (t._fresh_py(path, {1: 0}, trace), trace) and not got[0]
+    )  # pylint: disable=protected-access
+    assert len(trace) == 1 + 256
+
+
+def test_native_runs_are_the_reference_runs_of_random_paths():
+    """Random memory, masks and paths (``tools/resolve_calls.py``'s ``random_run``)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import resolve_calls  # pylint: disable=import-outside-toplevel,import-error
+
+    splits = 0
+    for k in range(24):
+        run = resolve_calls.random_run(np.random.default_rng((11, k)))
+        got, want = resolve_calls.compare(*run)
+        assert got is not None and got == want
+        splits += bool(run[2])
+    assert splits > 4

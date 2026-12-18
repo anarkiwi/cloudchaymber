@@ -4,6 +4,7 @@
 mod flow;
 mod image;
 mod sem;
+mod vsa;
 
 use cloudchaymber_pcode::{instantiate_bytes, Ctrl, Insn, Op, Pen, Slot, Space, Vn};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -259,6 +260,7 @@ impl Cpu {
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lift, m)?)?;
     m.add_function(wrap_pyfunction!(sem::sem, m)?)?;
+    m.add_function(wrap_pyfunction!(vsa::resolve_fresh, m)?)?;
     m.add_submodule(&flow::module(m.py())?)?;
     m.add_class::<Cpu>()?;
     m.add_class::<image::Image>()?;

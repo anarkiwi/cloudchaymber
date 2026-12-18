@@ -8,6 +8,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+from .. import _native
 from ..isa import is_read, is_rmw, is_store, mode
 from . import (
     EXEC,
@@ -319,7 +320,30 @@ class Tables:
         return list(got[0])
 
     def _fresh(self, path, split=None, trace=None):
-        """:meth:`_run` run anew."""
+        """:meth:`_run` run anew: :meth:`_native`'s run, else :meth:`_fresh_py`'s."""
+        got = self._native(path, split, trace is not None)
+        if got is None:
+            return self._fresh_py(path, split, trace)
+        if trace is not None:
+            trace.extend(got[1])
+        return got[0]
+
+    def _native(self, path, split=None, traced=False):
+        """``(result, trace)`` of :meth:`_fresh` run natively (``_native.resolve_fresh``), the
+        trace None unless ``traced``; None for a state only :meth:`_fresh_py` follows."""
+        return _native.resolve_fresh(
+            np.ascontiguousarray(self.m, np.uint8).tobytes(),
+            np.ascontiguousarray(self.const, bool).tobytes(),
+            np.ascontiguousarray(self.written, bool).tobytes(),
+            np.ascontiguousarray(self.owned, bool).tobytes(),
+            [(int(pc), flag) for pc, flag in path],
+            dict(split or {}),
+            traced,
+            SPLITS,
+        )
+
+    def _fresh_py(self, path, split=None, trace=None):
+        """:meth:`_fresh` in Python, the reference."""
         states, out, split = [(unknown(), {}, {}, (), ())], [], split or {}
         for i, (pc, flag) in enumerate(path):
             op = int(self.m[pc])
