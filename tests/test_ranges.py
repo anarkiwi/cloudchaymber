@@ -309,21 +309,21 @@ def test_an_equal_code_is_analysed_without_a_transfer(monkeypatch):
     """A second analysis of an equal code (a new graph and oracle) transfers no instruction
     again; one whose oracle gives a load other bytes transfers the instructions after it."""
     _cold()
-    ranges.analyse(_held("unbounded", 1 << 5))
+    ranges.analyse(_held("unbounded", 1 << 5), native=False)
     made = []
     applied = ranges._applied  # pylint: disable=protected-access
     monkeypatch.setattr(
         ranges, "_applied", lambda s, o, code: made.append(o.pc) or applied(s, o, code)
     )
-    ranges.analyse(_held("unbounded", 1 << 5))
+    ranges.analyse(_held("unbounded", 1 << 5), native=False)
     assert not made
-    ranges.analyse(_held("unbounded", 1 << 6))
+    ranges.analyse(_held("unbounded", 1 << 6), native=False)
     assert made
 
 
 def test_a_pickled_code_holds_no_memo_and_analyses_alike():
     code = _held("mask", 0xFF)
-    got = ranges.analyse(code)
+    got = ranges.analyse(code, native=False)
     assert "memo" in vars(code)
     back = pickle.loads(pickle.dumps(code))
     assert "memo" not in vars(back) and "oracle" not in vars(back)

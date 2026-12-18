@@ -76,11 +76,6 @@ def solve(  # pylint: disable=too-many-arguments
     if direction == "backward":
         graph = graph.reversed()
     refine = _same if refine is None else refine
-    callers = collections.defaultdict(set)
-    for n, (callees, _) in graph.calls.items():
-        for f in callees:
-            callers[f].add(n)
-    callers = {f: list(ns) for f, ns in callers.items()}
     IN, exit_, steps = _flow().solve(
         graph,
         lattice,
@@ -91,11 +86,21 @@ def solve(  # pylint: disable=too-many-arguments
         widen,
         order,
         orphans,
-        callers,
+        callers(graph),
         None if stop is None else (frozenset(stop[0]), stop[1]),
     )
     stats = collections.Counter(dict(steps))
     return Result(IN, exit_, stats, transfer, refine, lattice.join)
+
+
+def callers(graph):
+    """``{callee: [call node]}`` of ``graph``, each callee's calls in the order the solver
+    requeues their returns."""
+    got = collections.defaultdict(set)
+    for n, (callees, _) in graph.calls.items():
+        for f in callees:
+            got[f].add(n)
+    return {f: list(ns) for f, ns in got.items()}
 
 
 def _flow():

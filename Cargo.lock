@@ -19,8 +19,18 @@ version = "0.15.1"
 dependencies = [
  "cloudchaymber-flow",
  "cloudchaymber-pcode",
+ "cloudchaymber-ranges",
  "cloudchaymber-sem",
  "pyo3",
+]
+
+[[package]]
+name = "cloudchaymber-ranges"
+version = "0.15.0"
+dependencies = [
+ "cloudchaymber-flow",
+ "cloudchaymber-sem",
+ "rustc-hash",
 ]
 
 [[package]]

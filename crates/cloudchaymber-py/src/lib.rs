@@ -3,6 +3,7 @@
 
 mod flow;
 mod image;
+mod ranges;
 mod sem;
 mod vsa;
 
@@ -262,6 +263,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sem::sem, m)?)?;
     m.add_function(wrap_pyfunction!(vsa::resolve_fresh, m)?)?;
     m.add_submodule(&flow::module(m.py())?)?;
+    m.add_submodule(&ranges::module(m.py())?)?;
     m.add_class::<Cpu>()?;
     m.add_class::<image::Image>()?;
     m.add("UNIQUE_SIZE", cloudchaymber_pcode::UNIQUE_SIZE)?;

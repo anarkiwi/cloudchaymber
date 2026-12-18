@@ -8,7 +8,7 @@ edges by the flag's preimages, its loads read through a memory oracle (:mod:`.fl
 from __future__ import annotations
 
 import weakref
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from typing import NamedTuple
@@ -19,7 +19,7 @@ from .flow import semantics as S
 from .flow.graph import Graph, branch_target
 from .flow.memory import INDEXED
 from .flow.semantics import of
-from .flow.solve import Summaries, solve
+from .flow.solve import Result, Summaries, callers, solve
 
 __all__ = ["Code", "Range", "analyse", "index_ranges", "of_lift", "solved"]
 
@@ -1063,10 +1063,76 @@ def _calls(code):
     )
 
 
-def solved(code, orphans=True, stop=None):
+@lru_cache(maxsize=None)
+def _native_op(op):
+    """What the native analysis reads of opcode ``op``'s value semantics: ``(op, kin, image,
+    inputs, outs, copies, m, rels)``, ``kin`` the first opcode of its semantics."""
+    v, kin = S.values(op), S._kin(op)  # pylint: disable=protected-access
+    img, _, rels = S._native_image(kin)  # pylint: disable=protected-access
+    outs = tuple((n, a) for n, a in v.outs.items())
+    copies = tuple((o, x[1]) for o, x in v.slots.items() if x[0] == "in")
+    return op, kin, img, v.inputs, outs, copies, v.m, rels
+
+
+@lru_cache(maxsize=None)
+def _native_role(mn, mode):
+    """What the native analysis reads of the role of ``mn`` in ``mode``: ``(mn, mode, ctrl,
+    branch, value, arg, rmw, stores, wild, stack, op)``, ``branch`` ``(flag, value taking it)``
+    and ``op`` :func:`_native_op`'s; NotImplementedError where Python's would fail."""
+    r = of(mn, mode)
+    op = None if mn == "?" else S.opcode(mn, mode)
+    if op is None and mn != "?":
+        raise NotImplementedError(f"no opcode {mn} {mode}")
+    flag = FLAGS.get(r.ctrl[1]) if r.ctrl[0] == "br" else None
+    branch = None if flag is None else (BRANCH.index(flag), r.ctrl[2])
+    arg = (r.arg,) if r.value == "compare" else tuple(r.arg) if r.value == "move" else ()
+    got = (r.mn, r.mode, r.ctrl[0], branch, r.value, arg, r.rmw, r.stores, r.wild, r.stack)
+    return (*got, None if op is None else _native_op(op))
+
+
+def _lazy(make, code):
+    """The function ``make(code)`` gives, made at each call."""
+
+    def call(*args):
+        return make(code)(*args)
+
+    return call
+
+
+def _native_solved(code, orphans, stop):
+    """:func:`solved` by the native analysis (``_native.ranges``); NotImplementedError where it
+    does not take ``code``."""
+    from . import _native  # pylint: disable=import-outside-toplevel
+
+    g = code.graph
+    IN, exit_, steps = _native.ranges.solve(
+        code,
+        _native_role,
+        callers(g),
+        bool(orphans),
+        State,
+        None if stop is None else (frozenset(stop[0]), stop[1]),
+    )
+    return Result(
+        IN,
+        exit_,
+        Counter(dict(steps)),
+        _lazy(_transfer, code),
+        _lazy(_refine, code),
+        RegState.join,
+    )
+
+
+def solved(code, orphans=True, stop=None, native=True):
     """The fixpoint (:class:`.flow.solve.Result`) of the analysis over ``code``; ``orphans``
     whether an instruction no modelled edge reaches starts knowing nothing; ``stop`` ends it
-    early (:func:`.flow.solve.solve`)."""
+    early (:func:`.flow.solve.solve`); ``native`` by ``_native.ranges`` where it takes the code,
+    else by the Python transfers here, the results equal."""
+    if native:
+        try:
+            return _native_solved(code, orphans, stop)
+        except NotImplementedError:
+            pass
     return solve(
         code.graph,
         code.memo,
@@ -1079,12 +1145,12 @@ def solved(code, orphans=True, stop=None):
     )
 
 
-def analyse(code, orphans=True, stop=None):
+def analyse(code, orphans=True, stop=None, native=True):
     """``{pc: State}``: what holds before each instruction of :class:`Code` ``code`` on every
     path from its entries; an instruction no modelled edge reaches knows nothing (absent where
     not ``orphans``), one whose edges no value takes is absent. ``stop`` ends it early, the
     states partial (:func:`.flow.solve.solve`): each state's flags only grow as it solves."""
-    return solved(code, orphans, stop).IN
+    return solved(code, orphans, stop, native).IN
 
 
 def index_ranges(code, IN=None):

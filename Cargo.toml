@@ -3,6 +3,7 @@ members = [
     "crates/cloudchaymber-pcode",
     "crates/cloudchaymber-sem",
     "crates/cloudchaymber-flow",
+    "crates/cloudchaymber-ranges",
     "crates/cloudchaymber-py",
 ]
 resolver = "2"
