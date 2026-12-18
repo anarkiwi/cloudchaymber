@@ -43,7 +43,7 @@ pub struct Src {
 pub struct State {
     pub regs: [Set; 3],
     pub why: [Why; 3],
-    pub rel: Rel,
+    pub rel: Rc<Rel>,
     pub d: u8,
     pub fsrc: [Option<Cmp>; 4],
     pub stack: Option<Rc<Vec<Item>>>,

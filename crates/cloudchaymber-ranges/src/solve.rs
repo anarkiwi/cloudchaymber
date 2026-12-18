@@ -5,6 +5,7 @@
 use crate::state::State;
 use crate::transfer::{Analysis, Tag};
 use cloudchaymber_flow::{Order, Worklist};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// A fixpoint: per node id its state, the nodes in the order first reached, per callee its
@@ -40,7 +41,7 @@ struct Run<'r, 'c, 'a, 'u, E> {
 
 impl<E> Run<'_, '_, '_, '_, E> {
     /// Join `s` into node `n`'s state, queueing it on a change.
-    fn put(&mut self, n: u32, s: Option<State>) -> Result<(), E> {
+    fn put(&mut self, n: u32, s: Option<Cow<State>>) -> Result<(), E> {
         let k = n as usize;
         let Some(s) = s else { return Ok(()) };
         if !self.a.code.graph.node[k] {
@@ -49,11 +50,11 @@ impl<E> Run<'_, '_, '_, '_, E> {
         let new = match &self.inn[k] {
             None => {
                 self.reached.push(n);
-                s
+                s.into_owned()
             }
             Some(old) => {
-                let new = self.a.join(old, &s);
-                if new == **old {
+                let (new, grown) = self.a.joined(old, &s);
+                if !grown {
                     return Ok(());
                 }
                 new
@@ -102,8 +103,8 @@ impl<E> Run<'_, '_, '_, '_, E> {
                 s.clone()
             }
             Some(old) => {
-                let new = self.a.join(old, s);
-                if new == **old {
+                let (new, grown) = self.a.joined(old, s);
+                if !grown {
                     return Ok(());
                 }
                 new
@@ -115,7 +116,7 @@ impl<E> Run<'_, '_, '_, '_, E> {
             if let Some(sq) = self.inn[q as usize].clone() {
                 let ret = code.graph.calls[q as usize].as_ref().expect("a call").1;
                 let r = self.returned(q, &sq);
-                self.put(ret, r)?;
+                self.put(ret, r.map(Cow::Owned))?;
             }
         }
         Ok(())
@@ -134,10 +135,10 @@ impl<E> Run<'_, '_, '_, '_, E> {
         if let Some((callees, ret)) = &g.calls[k] {
             for &f in callees {
                 let e = self.a.enter(&s);
-                self.put(f, Some(e))?;
+                self.put(f, Some(Cow::Owned(e)))?;
             }
             let r = self.returned(n, &s);
-            return self.put(*ret, r);
+            return self.put(*ret, r.map(Cow::Owned));
         }
         for (tag, out) in self.a.transfer(n, &s) {
             match tag {
@@ -168,7 +169,7 @@ impl<E> Run<'_, '_, '_, '_, E> {
         }
         for e in init {
             let s = self.a.top(Some(Rc::new(Vec::new())), 1);
-            self.put(e, Some(s))?;
+            self.put(e, Some(Cow::Owned(s)))?;
         }
         loop {
             while let Some(i) = self.work.pop() {
@@ -196,7 +197,7 @@ impl<E> Run<'_, '_, '_, '_, E> {
             }
             for n in got {
                 let s = self.a.top(None, code.unknown_d());
-                self.put(n, Some(s))?;
+                self.put(n, Some(Cow::Owned(s)))?;
             }
         }
     }

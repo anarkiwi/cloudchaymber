@@ -10,6 +10,7 @@ use crate::state::{
 use crate::why::{Reason, Reasons, Why, EMPTY};
 use crate::{and, has, many, members, none, one, or, small, Set, FULL, M, NAME, ZERO};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// Where an operand's bytes come from.
@@ -44,10 +45,35 @@ const UNREAD: Operand = Operand {
 /// One instruction's transfer (`cloudchaymber.ranges._Op`).
 struct Insn<'r, 'a> {
     pc: u32,
+    fx: usize,
     r: &'r Role,
     v: &'r Op<'a>,
     opd: Option<u32>,
     m: Operand,
+}
+
+impl Insn<'_, '_> {
+    /// The text of the reason the operation adds to the values it derives.
+    fn step(&self) -> String {
+        let (r, via) = (self.r, self.m.via);
+        let mut out = format!("${:04X} {}", self.pc, r.mn);
+        if !r.rmw && via == Via::Imm && self.opd.is_some() {
+            out += &format!(" #${:02X}", self.opd.unwrap_or(0));
+        } else if !r.rmw && matches!(via, Via::Runs | Via::Imm) {
+            out += " its operand's values";
+        } else if !r.rmw && via == Via::Code {
+            let at = if r.mode == Mode::Imm {
+                Some((self.pc + 1) & 0xFFFF)
+            } else {
+                self.opd
+            };
+            out += &format!(" code byte ${:04X}", at.unwrap_or(0));
+        }
+        if r.value == Value::Arith {
+            out += if r.mn == "ADC" { " (+)" } else { " (-)" };
+        }
+        out
+    }
 }
 
 /// The image of an opcode from its inputs' sets: per output its values, per relation its
@@ -66,7 +92,57 @@ pub enum Tag {
 
 /// Per opcode, output, linked input and the other inputs' sets, the output for each byte the
 /// linked input holds alone.
-type MemberImages = FxHashMap<(usize, usize, usize, Vec<Set>), Box<[Option<Set>; 256]>>;
+type MemberImages = FxHashMap<(usize, usize, usize, Sets), Box<[Option<Set>; 256]>>;
+
+/// The most inputs an opcode reads.
+const INPUTS: usize = 7;
+
+/// An opcode's input value sets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Sets {
+    n: usize,
+    v: [Set; INPUTS],
+}
+
+impl Sets {
+    fn of(sets: impl Iterator<Item = Set>) -> Sets {
+        let mut out = Sets {
+            n: 0,
+            v: [ZERO; INPUTS],
+        };
+        for x in sets {
+            out.v[out.n] = x;
+            out.n += 1;
+        }
+        out
+    }
+}
+
+impl std::ops::Deref for Sets {
+    type Target = [Set];
+    fn deref(&self) -> &[Set] {
+        &self.v[..self.n]
+    }
+}
+
+impl std::ops::DerefMut for Sets {
+    fn deref_mut(&mut self) -> &mut [Set] {
+        &mut self.v[..self.n]
+    }
+}
+
+impl std::hash::Hash for Sets {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.v[..self.n].hash(h);
+    }
+}
+
+/// Per opcode, output, input sets, bytes kept, root values and linked inputs' entries (each
+/// kept alive with the result) the related output's entries and bytes.
+type Related =
+    FxHashMap<(usize, usize, Sets, Set, Set, Vec<(usize, usize)>), (Entries, Set, Vec<Entries>)>;
+/// The most related outputs [`Related`] keeps.
+const RELATED: usize = 1 << 14;
 
 /// The outputs of an instruction by name code.
 type Outs = [Option<Set>; crate::NAMES];
@@ -75,10 +151,12 @@ type Outs = [Option<Set>; crate::NAMES];
 pub struct Analysis<'c, 'a> {
     pub code: &'c Code<'a>,
     pub why: Reasons,
-    images: FxHashMap<(usize, Vec<Set>), Rc<Imaged>>,
-    outputs: FxHashMap<(usize, usize, Vec<Set>), Set>,
+    images: FxHashMap<(usize, Sets), Rc<Imaged>>,
+    outputs: FxHashMap<(usize, usize, Sets), Set>,
     members: MemberImages,
     identity: FxHashMap<Set, Entries>,
+    texts: FxHashMap<(u8, u64, u64), Reason>,
+    related: Related,
 }
 
 /// The taken target of a branch at `pc` of offset `opd`.
@@ -101,11 +179,23 @@ impl<'c, 'a> Analysis<'c, 'a> {
             outputs: FxHashMap::default(),
             members: FxHashMap::default(),
             identity: FxHashMap::default(),
+            texts: FxHashMap::default(),
+            related: FxHashMap::default(),
         }
     }
 
     fn reason(&mut self, text: &str) -> Reason {
         self.why.reason(text)
+    }
+
+    /// The reason of `key`, its text `text()` made at its first use.
+    fn cached(&mut self, key: (u8, u64, u64), text: impl FnOnce() -> String) -> Reason {
+        if let Some(&r) = self.texts.get(&key) {
+            return r;
+        }
+        let r = self.why.reason(&text());
+        self.texts.insert(key, r);
+        r
     }
 
     /// The state knowing nothing of the registers and flags, with `stack` and the decimal
@@ -115,7 +205,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         State {
             regs,
             why: [EMPTY; 3],
-            rel: unrelated(&regs, [BOTH; 4]),
+            rel: Rc::new(unrelated(&regs, [BOTH; 4])),
             d,
             fsrc: [None; 4],
             stack,
@@ -125,8 +215,8 @@ impl<'c, 'a> Analysis<'c, 'a> {
         }
     }
 
-    fn image(&mut self, v: &Op<'a>, sets: &[Set]) -> Rc<Imaged> {
-        let key = (v.kin, sets.to_vec());
+    fn image(&mut self, v: &Op<'a>, sets: &Sets) -> Rc<Imaged> {
+        let key = (v.kin, *sets);
         if let Some(got) = self.images.get(&key) {
             return got.clone();
         }
@@ -136,14 +226,8 @@ impl<'c, 'a> Analysis<'c, 'a> {
         got
     }
 
-    fn output(&mut self, v: &Op<'a>, o: usize, sets: Vec<Set>) -> Set {
-        let key = (v.kin, o, sets);
-        if let Some(&got) = self.outputs.get(&key) {
-            return got;
-        }
-        let got = v.image.output(o, &key.2);
-        self.outputs.insert(key, got);
-        got
+    fn output(&mut self, v: &Op<'a>, o: usize, sets: Sets) -> Set {
+        output(&mut self.outputs, v, o, sets)
     }
 
     fn identity(&mut self, values: Set) -> Entries {
@@ -168,7 +252,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 out.push((Tag::Return, s.clone()));
                 continue;
             }
-            let Some(mut post) = self.apply(s, pc, form) else {
+            let Some(mut post) = self.apply(s, pc, fx) else {
                 continue;
             };
             if ctrl == Ctrl::Jsr {
@@ -182,15 +266,16 @@ impl<'c, 'a> Analysis<'c, 'a> {
         out
     }
 
-    fn apply(&mut self, s: &State, pc: u32, form: &'c Form) -> Option<State> {
+    fn apply(&mut self, s: &State, pc: u32, fx: usize) -> Option<State> {
         let code = self.code;
+        let form = &code.forms[fx];
         if form.unknown {
             return Some(self.top(None, code.unknown_d()));
         }
         let r = &code.roles[form.role];
         if r.ctrl == Ctrl::Rti {
             let mut o = s.clone();
-            o.rel = unrelated(&s.regs, [BOTH; 4]);
+            o.rel = Rc::new(unrelated(&s.regs, [BOTH; 4]));
             o.d = code.unknown_d();
             o.fsrc = [None; 4];
             return Some(o);
@@ -202,6 +287,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         let m = self.operand(s, form, v, pc);
         let o = Insn {
             pc,
+            fx,
             r,
             v,
             opd: form.opd,
@@ -234,7 +320,9 @@ impl<'c, 'a> Analysis<'c, 'a> {
         let mem = &code.memory;
         if mode == Mode::Imm {
             if let Some(o) = opd {
-                let load = Some(self.reason(&format!("${pc:04X} loads #${o:02X}")));
+                let load = Some(self.cached((0, pc as u64, o as u64), || {
+                    format!("${pc:04X} loads #${o:02X}")
+                }));
                 return Operand {
                     v: one(o as u64),
                     why: EMPTY,
@@ -250,7 +338,9 @@ impl<'c, 'a> Analysis<'c, 'a> {
         };
         if let Some(at) = at {
             if let Some((v, why)) = mem_get(&s.mem, at) {
-                let load = Some(self.reason(&format!("${pc:04X} loads ${at:04X}")));
+                let load = Some(self.cached((1, pc as u64, at as u64), || {
+                    format!("${pc:04X} loads ${at:04X}")
+                }));
                 return Operand {
                     v,
                     why,
@@ -259,7 +349,9 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 };
             }
             if let Some(&b) = mem.consts.get(&at) {
-                let load = Some(self.reason(&format!("${pc:04X} loads code byte ${at:04X}")));
+                let load = Some(self.cached((2, pc as u64, at as u64), || {
+                    format!("${pc:04X} loads code byte ${at:04X}")
+                }));
                 return Operand {
                     v: one(b as u64),
                     why: EMPTY,
@@ -270,7 +362,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         }
         if let Some(&v) = mem.values.get(&pc) {
             let text = format!("${pc:04X} loads the values its operand holds in the runs");
-            let load = Some(self.reason(&text));
+            let load = Some(self.cached((3, pc as u64, 0), || text));
             return Operand {
                 v,
                 why: EMPTY,
@@ -284,7 +376,9 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 let wrap = if mode.zp() { 0xFF } else { 0xFFFF };
                 let index = i.map_or(small(1), |i| s.regs[i as usize]);
                 if let Some(got) = mem.read(opd, wrap, index) {
-                    let load = Some(self.reason(&format!("${pc:04X} loads unstored data")));
+                    let load = Some(self.cached((4, pc as u64, 0), || {
+                        format!("${pc:04X} loads unstored data")
+                    }));
                     return Operand {
                         v: got,
                         why: i.map_or(EMPTY, |i| s.why[i as usize]),
@@ -299,25 +393,8 @@ impl<'c, 'a> Analysis<'c, 'a> {
 
     /// The reason operation `o` adds to the values it derives.
     fn step(&mut self, o: &Insn) -> Reason {
-        let r = o.r;
-        let mut out = format!("${:04X} {}", o.pc, r.mn);
-        let via = o.m.via;
-        if !r.rmw && via == Via::Imm && o.opd.is_some() {
-            out += &format!(" #${:02X}", o.opd.unwrap_or(0));
-        } else if !r.rmw && matches!(via, Via::Runs | Via::Imm) {
-            out += " its operand's values";
-        } else if !r.rmw && via == Via::Code {
-            let at = if r.mode == Mode::Imm {
-                Some((o.pc + 1) & 0xFFFF)
-            } else {
-                o.opd
-            };
-            out += &format!(" code byte ${:04X}", at.unwrap_or(0));
-        }
-        if r.value == Value::Arith {
-            out += if r.mn == "ADC" { " (+)" } else { " (-)" };
-        }
-        self.reason(&out)
+        let key = (5 + o.m.via as u8, o.pc as u64, o.fx as u64);
+        self.cached(key, || o.step())
     }
 
     /// The reasons output `out` of `o` holds its values `x` (`_whys`).
@@ -353,30 +430,27 @@ impl<'c, 'a> Analysis<'c, 'a> {
         why
     }
 
-    fn sets(&self, s: &State, o: &Insn, d: u8) -> Vec<Set> {
+    fn sets(&self, s: &State, o: &Insn, d: u8) -> Sets {
         let flags = if o.v.flagged {
             possible(&s.rel)
         } else {
             [0; 4]
         };
-        o.v.inputs
-            .iter()
-            .map(|&a| match a {
-                0..=2 => s.regs[a as usize],
-                M => o.m.v,
-                crate::D => small(d as u64),
-                crate::SP => FULL,
-                _ => match crate::branch(a) {
-                    Some(f) => small(flags[f] as u64),
-                    None => small(3),
-                },
-            })
-            .collect()
+        Sets::of(o.v.inputs.iter().map(|&a| match a {
+            0..=2 => s.regs[a as usize],
+            M => o.m.v,
+            crate::D => small(d as u64),
+            crate::SP => FULL,
+            _ => match crate::branch(a) {
+                Some(f) => small(flags[f] as u64),
+                None => small(3),
+            },
+        }))
     }
 
     /// `s` with each register `o` reads of more than one byte and no link the root of its
     /// values at `o`'s PC.
-    fn rooted(&mut self, s: &State, o: &Insn) -> State {
+    fn rooted(&mut self, s: &State, o: &Insn) -> Links {
         let mut names: Vec<u8> = o.v.inputs.iter().copied().filter(|&a| a < 3).collect();
         if let Some(j) = o.r.mode.indexed() {
             if self.code.memory.rows.contains_key(&o.pc) {
@@ -391,35 +465,30 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 links = links.rooted(Slot::Reg(a), (o.pc, a), v, entries);
             }
         }
-        let mut out = s.clone();
-        out.links = links;
-        out
+        links
     }
 
-    fn linked(&self, s: &State, o: &Insn, a: u8) -> Option<Link> {
+    fn linked(&self, s: &State, links: &Links, o: &Insn, a: u8) -> Option<Link> {
         if a < 3 {
-            return s.links.get(Slot::Reg(a)).cloned();
+            return links.get(Slot::Reg(a)).cloned();
         }
         if a != M {
             return None;
         }
         match o.m.via {
-            Via::Stack => s
-                .links
-                .get(Slot::Stack(depth(&s.stack) as u32 - 1))
-                .cloned(),
+            Via::Stack => links.get(Slot::Stack(depth(&s.stack) as u32 - 1)).cloned(),
             Via::Mem => {
                 let at = if o.r.mode == Mode::Imm {
                     (o.pc + 1) & 0xFFFF
                 } else {
                     o.opd?
                 };
-                s.links.get(Slot::Mem(at)).cloned()
+                links.get(Slot::Mem(at)).cloned()
             }
             Via::Runs => {
                 let rows = self.code.memory.rows.get(&o.pc)?;
                 let j = o.r.mode.indexed()?;
-                let got = s.links.get(Slot::Reg(j))?;
+                let got = links.get(Slot::Reg(j))?;
                 Some(Link {
                     rid: got.rid,
                     entries: mapped(&got.entries, rows),
@@ -434,8 +503,9 @@ impl<'c, 'a> Analysis<'c, 'a> {
     fn related_out(
         &mut self,
         s: &State,
+        links: &Links,
         o: &Insn<'c, 'a>,
-        sets: &[Set],
+        sets: &Sets,
         n: u8,
         v: Set,
     ) -> Option<(Rid, Entries, Set)> {
@@ -449,7 +519,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
             if !axes.contains(&a) {
                 continue;
             }
-            if let Some(got) = self.linked(s, o, a) {
+            if let Some(got) = self.linked(s, links, o, a) {
                 if rid.is_none() || rid == Some(got.rid) {
                     rid = Some(got.rid);
                     linked.push((k, got.entries));
@@ -457,9 +527,22 @@ impl<'c, 'a> Analysis<'c, 'a> {
             }
         }
         let rid = rid?;
-        let live = s.links.root(rid);
+        let live = links.root(rid);
         let out = o.v.index[n as usize].expect("an output");
+        let ptrs = linked
+            .iter()
+            .map(|(k, e)| (*k, Rc::as_ptr(e) as usize))
+            .collect();
+        let key = (o.v.kin, out, *sets, v, live, ptrs);
+        if let Some((entries, acc, _)) = self.related.get(&key) {
+            return Some((rid, entries.clone(), *acc));
+        }
         let (entries, acc) = self.images_out(o.v, out, sets, v, live, &linked);
+        if self.related.len() >= RELATED {
+            self.related.clear();
+        }
+        let kept = linked.into_iter().map(|(_, e)| e).collect();
+        self.related.insert(key, (entries.clone(), acc, kept));
         Some((rid, entries, acc))
     }
 
@@ -467,7 +550,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         &mut self,
         op: &Op<'a>,
         out: usize,
-        sets: &[Set],
+        sets: &Sets,
         v: Set,
         live: Set,
         linked: &[(usize, Entries)],
@@ -475,35 +558,41 @@ impl<'c, 'a> Analysis<'c, 'a> {
         let mut acc = ZERO;
         if linked.len() == 1 {
             let (k, entries) = &linked[0];
-            let mut ins = sets.to_vec();
+            let mut ins = *sets;
             ins[*k] = ZERO;
             let key = (op.kin, out, *k, ins);
-            let mut table = self
+            let table = self
                 .members
-                .remove(&key)
-                .unwrap_or_else(|| Box::new([None; 256]));
-            let mut ins = key.3.clone();
+                .entry(key)
+                .or_insert_with(|| Box::new([None; 256]));
             let mut res = Vec::with_capacity(entries.len());
             for &(r, x) in entries.iter() {
-                if none(x) || !has(live, r as u32) {
+                if !has(live, r as u32) || none(x) {
                     continue;
                 }
-                ins[*k] = x;
-                let g = if many(x) {
-                    self.output(op, out, ins.clone())
-                } else {
-                    let b = members(x).next().unwrap_or(0) as usize;
-                    *table[b].get_or_insert_with(|| op.image.output(out, &ins))
+                let g = match (many(x), members(x).next()) {
+                    (false, Some(b)) => match table[b as usize] {
+                        Some(g) => g,
+                        None => {
+                            ins[*k] = x;
+                            let g = op.image.output(out, &ins);
+                            table[b as usize] = Some(g);
+                            g
+                        }
+                    },
+                    _ => {
+                        ins[*k] = x;
+                        output(&mut self.outputs, op, out, ins)
+                    }
                 };
                 let g = and(g, v);
                 acc = or(acc, g);
                 res.push((r, g));
             }
-            self.members.insert(key, table);
             return (Rc::new(res), acc);
         }
         let (first, rest) = (&linked[0].1, &linked[1..]);
-        let mut groups: Vec<(Vec<Set>, Set)> = Vec::new();
+        let mut groups: FxHashMap<Vec<Set>, Set> = FxHashMap::default();
         for &(r, x) in first.iter() {
             if none(x) || !has(live, r as u32) {
                 continue;
@@ -516,15 +605,13 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 });
             }
             if got.iter().all(|&g| !none(g)) {
-                match groups.iter_mut().find(|(g, _)| *g == got) {
-                    Some((_, rs)) => *rs = or(*rs, one(r as u64)),
-                    None => groups.push((got, one(r as u64))),
-                }
+                let rs = groups.entry(got).or_insert(ZERO);
+                *rs = or(*rs, one(r as u64));
             }
         }
         let mut res = Vec::new();
         for (got, rs) in groups {
-            let mut ins = sets.to_vec();
+            let mut ins = *sets;
             for ((k, _), x) in linked.iter().zip(&got) {
                 ins[*k] = *x;
             }
@@ -546,7 +633,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         rel: &Rel,
         before: &[Set; 3],
         regs: &[Set; 3],
-        sets: &[Set],
+        sets: &Sets,
         img: &Imaged,
     ) -> Rel {
         let mut new = *rel;
@@ -613,7 +700,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         &mut self,
         rel: &Rel,
         op: &Op<'a>,
-        sets: &[Set],
+        sets: &Sets,
         i: usize,
         f: usize,
     ) -> [Option<Set>; 2] {
@@ -624,13 +711,13 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 *o = Some(ZERO);
                 continue;
             }
-            let mut ins = sets.to_vec();
+            let mut ins = *sets;
             for (k, &a) in op.inputs.iter().enumerate() {
                 if a < 3 && axes.contains(&a) {
                     ins[k] = rel[at(f, a as usize, w)];
                 }
             }
-            if ins != sets {
+            if ins != *sets {
                 let k = op.index[i].expect("a written register");
                 *o = Some(self.image(op, &ins).outs[k]);
             }
@@ -641,20 +728,20 @@ impl<'c, 'a> Analysis<'c, 'a> {
     /// The state after `o` from `s` but its stack and memory, and its outputs' values.
     fn registers(&mut self, s: &State, o: &Insn<'c, 'a>) -> (State, Outs) {
         let code = self.code;
-        let s = self.rooted(s, o);
+        let rooted = self.rooted(s, o);
         let d = if code.decimal { s.d } else { 1 };
-        let sets = self.sets(&s, o, d);
+        let sets = self.sets(s, o, d);
         let img = self.image(o.v, &sets);
         let mut outs: Outs = [None; crate::NAMES];
         for (k, (n, _)) in o.v.outs.iter().enumerate() {
             outs[*n as usize] = Some(img.outs[k]);
         }
         let (mut regs, mut why, mut src, mut links) =
-            (s.regs, s.why, s.src.clone(), s.links.clone());
+            (s.regs, s.why, s.src.clone(), rooted.clone());
         for (i, _) in &o.v.written {
             let i = *i;
             regs[i] = outs[i].expect("a written register");
-            let got = self.related_out(&s, o, &sets, i as u8, regs[i]);
+            let got = self.related_out(s, &rooted, o, &sets, i as u8, regs[i]);
             links = links.link(
                 Slot::Reg(i as u8),
                 got.as_ref().map(|(rid, entries, _)| Link {
@@ -668,7 +755,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
             why[i] = if regs[i] == FULL {
                 EMPTY
             } else {
-                self.whys(&s, o, regs[i], i as u8)
+                self.whys(s, o, regs[i], i as u8)
             };
             if src.iter().any(|x| x.is_some()) {
                 for (j, x) in src.iter_mut().enumerate() {
@@ -709,7 +796,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         let mut out = State {
             regs,
             why,
-            rel,
+            rel: Rc::new(rel),
             d,
             fsrc,
             stack: s.stack.clone(),
@@ -943,27 +1030,33 @@ impl<'c, 'a> Analysis<'c, 'a> {
             .filter(|&i| per[i][0] != before[i] || per[i][1] != before[i])
             .collect();
         let mut s = s;
+        let rel = Rc::make_mut(&mut s.rel);
         for i in 0..3 {
-            s.rel[at(f, i, 1 - want)] = ZERO;
+            rel[at(f, i, 1 - want)] = ZERO;
         }
         if on.is_empty() {
             return Some(s);
         }
-        let text = match s.fsrc[f] {
+        let mask = on.iter().fold(0u64, |m, &i| m | 1 << i);
+        let why = match s.fsrc[f] {
             Some(Cmp {
                 pc: at_,
                 arg,
                 opd: Some(opd),
-            }) => format!(
-                "${at_:04X} compares {} with #${opd:02X}, ${pc:04X} {}",
-                NAME[arg as usize], r.mn
-            ),
-            _ => {
+            }) => {
+                let key = (pc as u64) << 32 | at_ as u64;
+                self.cached((16 + arg, key, opd as u64), || {
+                    format!(
+                        "${at_:04X} compares {} with #${opd:02X}, ${pc:04X} {}",
+                        NAME[arg as usize], r.mn
+                    )
+                })
+            }
+            _ => self.cached((20, pc as u64, mask), || {
                 let regs: String = on.iter().map(|&i| NAME[i]).collect();
                 format!("${pc:04X} {} on {regs}", r.mn)
-            }
+            }),
         };
-        let why = self.reason(&text);
         for &i in &on {
             s = self.narrow_slot(s, Slot::Reg(i as u8), per[i][want], why)?;
         }
@@ -995,29 +1088,40 @@ impl<'c, 'a> Analysis<'c, 'a> {
 
     /// The state on the edge from node `n`'s form `fx` to node `q`, `post` the state after the
     /// form; None where no value takes it.
-    pub fn edge(&mut self, n: u32, fx: usize, q: u32, post: &State) -> Option<State> {
+    pub fn edge<'s>(
+        &mut self,
+        n: u32,
+        fx: usize,
+        q: u32,
+        post: &'s State,
+    ) -> Option<Cow<'s, State>> {
         let code = self.code;
         let (pc, q) = (code.graph.pcs[n as usize], code.graph.pcs[q as usize]);
         let form = &code.forms[fx];
         let Some(opd) = form.opd else {
             if matches!(form.mode, Mode::Abs | Mode::Rel) {
-                return self.patched(post.clone(), pc, form, q);
+                return self.patched(post.clone(), pc, form, q).map(Cow::Owned);
             }
-            return Some(post.clone());
+            return Some(Cow::Borrowed(post));
         };
         if form.mode != Mode::Rel {
-            return Some(post.clone());
+            return Some(Cow::Borrowed(post));
         }
         let taken = branch_target(pc, opd);
         if (q == taken) == (q == (pc + 2) & 0xFFFF) {
-            return Some(post.clone());
+            return Some(Cow::Borrowed(post));
         }
         let r = &code.roles[form.role];
-        self.refine(post.clone(), pc, r, q == taken)
+        self.refine(post.clone(), pc, r, q == taken).map(Cow::Owned)
     }
 
     /// What holds on either path (`RegState.join`).
     pub fn join(&mut self, a: &State, b: &State) -> State {
+        self.joined(a, b).0
+    }
+
+    /// `(join, grown)`: [`Analysis::join`] of `a` and `b`, and whether it differs from `a`.
+    pub fn joined(&mut self, a: &State, b: &State) -> (State, bool) {
         let mut regs = a.regs;
         let mut why = [EMPTY; 3];
         for i in 0..3 {
@@ -1028,8 +1132,8 @@ impl<'c, 'a> Analysis<'c, 'a> {
                 self.why.union(a.why[i], b.why[i])
             };
         }
-        let mut rel = a.rel;
-        for (x, y) in rel.iter_mut().zip(&b.rel) {
+        let mut rel = *a.rel;
+        for (x, y) in rel.iter_mut().zip(b.rel.iter()) {
             *x = or(*x, *y);
         }
         let mut fsrc = a.fsrc;
@@ -1071,28 +1175,42 @@ impl<'c, 'a> Analysis<'c, 'a> {
                     }
                 }
             }
-            Rc::new(out)
+            if out == *a.mem {
+                a.mem.clone()
+            } else {
+                Rc::new(out)
+            }
         };
         let mut src = a.src.clone();
         for (x, y) in src.iter_mut().zip(&b.src) {
             *x = source(x.take(), y);
         }
-        let links = if a.links == b.links {
-            a.links.clone()
-        } else {
-            a.links.join(&b.links)
-        };
-        State {
+        let (links, linked) = a.links.join(&b.links);
+        let grown = linked
+            || regs != a.regs
+            || why != a.why
+            || fsrc != a.fsrc
+            || src != a.src
+            || (a.d | b.d) != a.d
+            || rel != *a.rel
+            || stack != a.stack
+            || !Rc::ptr_eq(&mem, &a.mem);
+        let s = State {
             regs,
             why,
-            rel,
+            rel: if rel == *a.rel {
+                a.rel.clone()
+            } else {
+                Rc::new(rel)
+            },
             d: a.d | b.d,
             fsrc,
             stack,
             mem,
             src,
             links,
-        }
+        };
+        (s, grown)
     }
 
     fn join_item(&mut self, a: Item, b: Item) -> Item {
@@ -1134,7 +1252,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         let mut out = State {
             regs,
             why,
-            rel: kept(e.rel, &regs),
+            rel: Rc::new(kept(*e.rel, &regs)),
             d: e.d,
             fsrc: e.fsrc,
             stack: s.stack.clone(),
@@ -1144,7 +1262,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
         };
         for i in 0..3 {
             if !may[i] && e.links.get(Slot::Reg(i as u8)).is_some() {
-                let why = self.reason(&format!("the call keeps {}", NAME[i]));
+                let why = self.cached((21, i as u64, 0), || format!("the call keeps {}", NAME[i]));
                 if let Some(kept) =
                     self.narrow_slot(out.clone(), Slot::Reg(i as u8), s.regs[i], why)
                 {
@@ -1157,6 +1275,13 @@ impl<'c, 'a> Analysis<'c, 'a> {
         }
         settle(out, None)
     }
+}
+
+/// Output `o` of `v`'s image from `sets`, kept in `outputs`.
+fn output(outputs: &mut FxHashMap<(usize, usize, Sets), Set>, v: &Op, o: usize, sets: Sets) -> Set {
+    *outputs
+        .entry((v.kin, o, sets))
+        .or_insert_with(|| v.image.output(o, &sets))
 }
 
 /// The bytes `slot` holds in `s`, None where it holds no such slot.
@@ -1173,7 +1298,7 @@ fn settle(mut s: State, before: Option<&[Set; 3]>) -> State {
     if before == Some(&s.regs) {
         return s;
     }
-    s.rel = consistent(kept(s.rel, &s.regs));
+    s.rel = Rc::new(consistent(kept(*s.rel, &s.regs)));
     s
 }
 

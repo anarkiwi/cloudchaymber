@@ -213,23 +213,30 @@ impl Links {
         ))
     }
 
-    /// The links both hold to one root, root value by root value, its values those of either.
-    pub fn join(&self, b: &Links) -> Links {
-        if self == b {
-            return self.clone();
+    /// `(join, grown)`: the links both hold to one root, root value by root value, its values
+    /// those of either; and whether they differ from these.
+    pub fn join(&self, b: &Links) -> (Links, bool) {
+        if Rc::ptr_eq(&self.links, &b.links) && Rc::ptr_eq(&self.roots, &b.roots) {
+            return (self.clone(), false);
         }
-        let mut links = Vec::new();
+        let mut grown = false;
+        let mut links = Vec::with_capacity(self.links.len());
         for (k, la) in self.links.iter() {
-            let Some(lb) = b.get(*k) else { continue };
+            let Some(lb) = b.get(*k) else {
+                grown = true;
+                continue;
+            };
             if lb.rid != la.rid {
+                grown = true;
                 continue;
             }
             if same(&lb.entries, &la.entries) {
-                links.push((*k, lb.clone()));
+                links.push((*k, la.clone()));
                 continue;
             }
             let (x, y) = (&la.entries, &lb.entries);
             let mut e = Vec::with_capacity(x.len().max(y.len()));
+            let mut more = false;
             let (mut i, mut j) = (0, 0);
             while i < x.len() || j < y.len() {
                 if j == y.len() || (i < x.len() && x[i].0 < y[j].0) {
@@ -237,18 +244,27 @@ impl Links {
                     i += 1;
                 } else if i == x.len() || y[j].0 < x[i].0 {
                     e.push(y[j]);
+                    more = true;
                     j += 1;
                 } else {
-                    e.push((x[i].0, or(x[i].1, y[j].1)));
+                    let v = or(x[i].1, y[j].1);
+                    more |= v != x[i].1;
+                    e.push((x[i].0, v));
                     i += 1;
                     j += 1;
                 }
             }
+            let entries = if more {
+                grown = true;
+                Rc::new(e)
+            } else {
+                la.entries.clone()
+            };
             links.push((
                 *k,
                 Link {
                     rid: la.rid,
-                    entries: Rc::new(e),
+                    entries,
                 },
             ));
         }
@@ -258,10 +274,15 @@ impl Links {
                 roots.insert(k, (l.rid, or(self.root(l.rid), b.root(l.rid))));
             }
         }
-        Links {
+        grown |= *roots != *self.roots;
+        if !grown {
+            return (self.clone(), false);
+        }
+        let out = Links {
             roots: Rc::new(roots),
             links: Rc::new(links),
-        }
+        };
+        (out, true)
     }
 }
 
@@ -291,15 +312,17 @@ mod tests {
         assert!(a.narrow(Slot::Reg(0), one(9)).is_none());
         assert_eq!(a.narrow(Slot::Reg(1), one(9)).unwrap().0, a);
         assert!(a.narrow(Slot::Reg(0), vals).unwrap().1.is_empty());
-        let j = a.join(&b);
-        assert_eq!(j, a);
-        assert_eq!(b.join(&a).root(rid), vals);
+        let (j, grown) = a.join(&b);
+        assert!(j == a && !grown);
+        assert!(a.join(&a).0 == a);
+        let (j, grown) = b.join(&a);
+        assert!(grown && j.root(rid) == vals);
         let c = a.drop(|k| k != Slot::Mem(0x10));
         assert!(c.get(Slot::Mem(0x10)).is_none() && c != a);
         assert_eq!(a.drop(|_| true), a);
         let u = a.link(Slot::Reg(0), None).link(Slot::Mem(0x10), None);
         assert!(u.roots.is_empty() && u.link(Slot::Reg(1), None) == u);
-        assert!(a.join(&u).links.is_empty());
+        assert!(a.join(&u).0.links.is_empty() && a.join(&u).1);
         let rows = vec![one(7); 256];
         assert_eq!(*mapped(&ident(&[1]), &rows), vec![(1, one(7))]);
     }

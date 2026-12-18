@@ -1099,6 +1099,22 @@ def _lazy(make, code):
     return call
 
 
+class _Raised(Exception):
+    """An exception of a ``stop``'s ``until``, carried past the fallback to Python."""
+
+
+def _raising(until):
+    """``until`` raising :class:`_Raised` of what it raises."""
+
+    def call(n, s):
+        try:
+            return until(n, s)
+        except Exception as e:
+            raise _Raised() from e
+
+    return call
+
+
 def _native_solved(code, orphans, stop):
     """:func:`solved` by the native analysis (``_native.ranges``); NotImplementedError where it
     does not take ``code``."""
@@ -1111,7 +1127,7 @@ def _native_solved(code, orphans, stop):
         callers(g),
         bool(orphans),
         State,
-        None if stop is None else (frozenset(stop[0]), stop[1]),
+        None if stop is None else (frozenset(stop[0]), _raising(stop[1])),
     )
     return Result(
         IN,
@@ -1133,6 +1149,8 @@ def solved(code, orphans=True, stop=None, native=True):
             return _native_solved(code, orphans, stop)
         except NotImplementedError:
             pass
+        except _Raised as e:
+            raise e.__cause__
     return solve(
         code.graph,
         code.memo,

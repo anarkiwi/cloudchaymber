@@ -145,3 +145,17 @@ def test_a_native_result_steps_its_edges_by_the_python_transfers():
         if n in got.IN:
             for q in code.graph.succ.get(n, ()):
                 assert got.edge(n, q) == want.edge(n, q)
+
+
+def test_an_until_s_exception_ends_the_solve_without_a_python_one():
+    """What a ``stop``'s ``until`` raises ends the solve; no Python solve runs it again."""
+    code = test_ranges._held("mask", 0xFF)
+    calls = []
+
+    def until(n, _s):
+        calls.append(n)
+        raise NotImplementedError(n)
+
+    with pytest.raises(NotImplementedError):
+        SOLVED(code, True, (frozenset(code.graph.nodes), until))
+    assert len(calls) == 1
