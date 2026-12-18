@@ -613,6 +613,7 @@ arm:    INC $FE
 """
 
 
+@pytest.mark.timeout(240)
 @pytest.mark.parametrize(
     "src,zps",
     [(CMP, [(1, 2)]), (STACKED, [(0, 1, 0)]), (SPAN, [(1, 5, 3)]), (CARRY, [(1, 0x20, 1)])],

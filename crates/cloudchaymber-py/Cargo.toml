@@ -17,4 +17,5 @@ path = "src/lib.rs"
 cloudchaymber-pcode = { path = "../cloudchaymber-pcode" }
 cloudchaymber-flow = { path = "../cloudchaymber-flow" }
 cloudchaymber-sem = { path = "../cloudchaymber-sem" }
+cloudchaymber-ranges = { path = "../cloudchaymber-ranges" }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }

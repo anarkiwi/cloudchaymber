@@ -1,0 +1,13 @@
+[package]
+name = "cloudchaymber-ranges"
+description = "cloudchaymber's index-range analysis: its states, lattice, transfers, edge refinements, call summaries and worklist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+cloudchaymber-flow = { path = "../cloudchaymber-flow" }
+cloudchaymber-sem = { path = "../cloudchaymber-sem" }
+rustc-hash = "2"

@@ -50,7 +50,8 @@ element by element.
 | `cloudchaymber-pcode` | the compact P-Code IR, the generated templates and the reference interpreter (`Cpu`) |
 | `cloudchaymber-sem` | each opcode's roles, data dependences and bit-level dependence rules (`Sem::of`, `table()`), read off the templates |
 | `cloudchaymber-flow` | the dataflow worklist and fixpoint states (`Worklist`, `Fixpoint`, `Order`) |
-| `cloudchaymber-py` | the Python module `cloudchaymber._native`: `lift`, `Cpu`, `sem`, `flow.solve` |
+| `cloudchaymber-ranges` | the index-range analysis whole: states, lattice, transfers, refinements, call summaries and solve (docs/flow.md, *Solving*) |
+| `cloudchaymber-py` | the Python module `cloudchaymber._native`: `lift`, `Cpu`, `sem`, `flow.solve`, `ranges.solve` |
 
 `_native.Cpu(reg, pc, cycles)` runs the interpreter over a 64K `bytearray`: `step` executes
 one instruction, `run` up to a count, a `JAM` raising or ending the run. `cargo run --release

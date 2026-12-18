@@ -33,8 +33,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/cloudchaymber-pcode/Cargo.toml crates/cloudchaymber-pcode/
 COPY crates/cloudchaymber-sem/Cargo.toml crates/cloudchaymber-sem/
 COPY crates/cloudchaymber-flow/Cargo.toml crates/cloudchaymber-flow/
+COPY crates/cloudchaymber-ranges/Cargo.toml crates/cloudchaymber-ranges/
 COPY crates/cloudchaymber-py/Cargo.toml crates/cloudchaymber-py/
-RUN for c in pcode sem flow py; do mkdir -p crates/cloudchaymber-$c/src \
+RUN for c in pcode sem flow ranges py; do mkdir -p crates/cloudchaymber-$c/src \
         && touch crates/cloudchaymber-$c/src/lib.rs; done \
     && cargo fetch --locked
 COPY pyproject.toml README.md LICENSE ./

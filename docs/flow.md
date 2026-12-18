@@ -91,11 +91,12 @@ timed and checked against an earlier replay. `semantics.member_images(op, out, s
 the output's values per member of input `k`'s set held alone:
 a value related through a shared root takes one image per root byte, and `ranges` keeps each
 byte's image per opcode, output, input and the other inputs' sets, across roots and calls.
-`ranges` also keeps, per graph (the last `ranges.MEMOS` graphs, equal graphs one), each
-transfer, edge refinement, join and related output by its input states, each state named by an
-int equal states share: analyses of one graph whose oracles differ, as `frontier.stored_bits`'
-rounds and `frontier.unreachable`'s groups are, redo only what the difference reaches, with
-results equal to a cold analysis'.
+`ranges` solves natively by default (*Solving*). Its Python analysis, the reference, keeps
+per graph (the last `ranges.MEMOS` graphs, equal graphs one) each transfer, edge refinement,
+join and related output by its input states, each state named by an int equal states share:
+analyses of one graph whose oracles differ, as `frontier.stored_bits`' rounds and
+`frontier.unreachable`'s groups are, redo only what the difference reaches, with results equal
+to a cold analysis'.
 `tools/bench_ranges.py` times `index_ranges` on recorded `(code, IN, ranges)` pickles from cold
 caches and checks each result is the recorded one.
 
@@ -199,6 +200,20 @@ The worklist is native: `solve` hands the graph, the lattice and the client's fu
 back into Python for each transfer, refinement, join, widening and summary; the states stay
 Python values. deity-informant's native value-set analysis runs on the same crate's
 `Fixpoint`.
+
+The index-range analysis is native whole: `ranges.solved(code, orphans, stop, native=True)`
+hands the `Code` to `_native.ranges.solve` (the `cloudchaymber-ranges` crate), which reads its
+graph, forms (each role and value semantics from `ranges._native_role`, the images
+`_native.Image`'s) and memory oracle once, steps the states, lattice, transfers, edge
+refinements, joins, call summaries and worklist in Rust, the worklist stepped as
+`_native.flow.solve` steps it, and gives `IN`, `exit` and the steps back as `ranges.State`s.
+Its results equal the Python analysis' (`native=False`), reasons and links included; a `stop`'s
+`until` sees each state the Python solve would, at the same moment. A code it does not take
+(`NotImplementedError`) is solved in Python. `tests/test_ranges_native.py` checks the two
+agree on every analysis of the range, unreachable and frontier tests and on stops at each
+moment of a solve; `tools/ranges_calls.py replay` (`--python`, `--only`) and `stops` check
+them on recorded descents, and `tools/native_profile.py` summarises a `py-spy --native`
+profile of them.
 
 `solve(graph, lattice, transfer, init, direction, refine=, calls=, widen=, order=, orphans=)`
 gives the fixpoint of `transfer(node, state) -> [(tag, out)]` (one out-state per form; tag

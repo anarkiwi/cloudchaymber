@@ -59,7 +59,7 @@ fn arg((kind, v): (String, i64)) -> PyResult<Arg> {
 /// operand `("k", constant)`, `("in", input)` or `("v", slot)`), its outputs `(axes or None,
 /// slot, flag)` and its relations `(flag output, register is an output, register)`.
 #[pyclass(frozen, module = "cloudchaymber._native")]
-pub struct Image(Core);
+pub struct Image(pub(crate) Core);
 
 type StepSpec = (usize, String, (String, i64), (String, i64), u8, u8);
 type OutSpec = (Option<Vec<usize>>, (String, i64), bool);
