@@ -101,7 +101,12 @@ backward paths stop, and `firsts`, the first byte each table load reads, shared 
 resolvers of one decode. The runs' oracle inputs are bool [65536] masks: `executed` the
 instructions they ran, `code` those instructions' bytes and `written` the bytes they stored.
 `transfers()` lists the computed transfers, `plan(t)` the paths to one that may resolve and
-`targets(plan)` its `(targets, table cells)`.
+`targets(plan)` its `(targets, table cells)`. Each forward run is kept, the last
+`resolve.RUNS`, by its path, its splits and what it reads of the resolver (the memory, constant,
+written and owned bytes), so a later resolver over the same bytes, such as the next round of
+one decode, takes it rather than running it again. `tools/resolve_calls.py` records a descent's
+runs and replays them cold, checking each against the recorded result, and
+`tools/ranges_calls.py` does the same for its range analyses.
 
 | step | rule |
 |---|---|

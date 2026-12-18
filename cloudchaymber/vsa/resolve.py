@@ -3,6 +3,9 @@ through self-modified operands) read from constant tables: backward paths to the
 forward in :mod:`cloudchaymber.vsa` from an unknown state, splitting per index value at indexed
 loads from constant memory so a table entry's bytes stay paired (docs/smc.md)."""
 
+import hashlib
+from collections import OrderedDict
+
 import numpy as np
 
 from ..isa import is_read, is_rmw, is_store, mode
@@ -25,6 +28,9 @@ from .smc import _carry, _refine
 __all__ = ["DEPTH", "Tables", "View", "replay", "split_table", "unknown"]
 
 DEPTH, PATHS, SPLITS = 16, 32, 1024
+#: The most runs :meth:`Tables._run` keeps across resolvers, by what they read.
+RUNS = 4096
+_RUNS = OrderedDict()
 _FLAGS = (8, 9, 10, 11, 13, 14)
 _INDEX = {"absx": (1, 0xFFFF), "absy": (2, 0xFFFF), "zpx": (1, 0xFF), "zpy": (2, 0xFF)}
 _INDEX["indy"] = (2, 0xFFFF)
@@ -283,11 +289,37 @@ class Tables:
             out.append((regs2, ov, fo2, key2, cells + ((a, own),) * k))
         return out
 
+    def _digest(self):
+        """A digest of what a run reads of the resolver: the memory, the constant, written
+        and owned bytes."""
+        h = hashlib.blake2b(digest_size=16)
+        for a in (self.m, self.const, self.written, self.owned):
+            h.update(np.ascontiguousarray(a).tobytes())
+        return h.digest()
+
     def _run(self, path, split=None, trace=None):
         """``[(split key, targets, cells)]`` of the states reaching the transfer ending
         ``path``, split at path indices ``split`` ``{index: first}``; ``cells`` ``((address,
         (pc, base, first)),)`` the bytes table loads read; ``trace`` gets each step's
-        ``(reads, writes, first)``, ``first`` the least byte an indexed load may read."""
+        ``(reads, writes, first)``, ``first`` the least byte an indexed load may read. A run
+        is kept (the last :data:`RUNS`) by its path, splits and what it reads of the resolver,
+        for this resolver and any other reading the same."""
+        key = (self._digest(), tuple(path), tuple(sorted((split or {}).items())), trace is None)
+        got = _RUNS.get(key)
+        if got is None:
+            mine = None if trace is None else []
+            got = (self._fresh(path, split, mine), mine)
+            while len(_RUNS) >= RUNS:
+                _RUNS.popitem(last=False)
+            _RUNS[key] = got
+        else:
+            _RUNS.move_to_end(key)
+        if trace is not None:
+            trace.extend(got[1])
+        return list(got[0])
+
+    def _fresh(self, path, split=None, trace=None):
+        """:meth:`_run` run anew."""
         states, out, split = [(unknown(), {}, {}, (), ())], [], split or {}
         for i, (pc, flag) in enumerate(path):
             op = int(self.m[pc])

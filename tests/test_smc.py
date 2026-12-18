@@ -7,6 +7,7 @@ from asm import assemble
 
 from cloudchaymber.flow.graph import LEN, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits, from_values
+from cloudchaymber.vsa import resolve
 from cloudchaymber.vsa.resolve import Tables, View, split_table
 from cloudchaymber.vsa.smc import RETURN, Writer, analyze
 
@@ -343,6 +344,31 @@ def test_a_return_dispatch_through_a_word_table_takes_each_entry():
         words += [lambda lab, h=h: (lab[h] - 1) & 0xFF, lambda lab, h=h: (lab[h] - 1) >> 8]
     got, labels = _resolve(lines, {"tbl": words})
     assert got[labels["rts"]][0] == [labels["h0"], labels["h1"]]
+
+
+def test_a_resolver_reading_what_an_earlier_one_read_reuses_its_runs(monkeypatch):
+    """A second resolver over the same memory, constant, written and owned bytes takes each
+    run from the first's, with equal targets; past :data:`resolve.RUNS` runs the oldest go."""
+    lines = ["LDA $10", "CMP #3", "BCS out", "TAX", "LDA lo,X", "STA $20", "LDA hi,X"]
+    lines += ["STA $21", "jmp: JMP ($0020)", "out: RTS", *HANDLERS]
+    lo = [lambda lab, h=h: lab[h] & 0xFF for h in ("h0", "h1", "h2")]
+    hi = [lambda lab, h=h: lab[h] >> 8 for h in ("h0", "h1", "h2")]
+    resolve._RUNS.clear()  # pylint: disable=protected-access
+    first, _ = _resolve(lines, {"lo": lo, "hi": hi})
+    runs = []
+    fresh = Tables._fresh  # pylint: disable=protected-access
+
+    def counted(self, path, split=None, trace=None):
+        runs.append(path)
+        return fresh(self, path, split, trace)
+
+    monkeypatch.setattr(Tables, "_fresh", counted)
+    again, _ = _resolve(lines, {"lo": lo, "hi": hi})
+    assert again == first and not runs
+    monkeypatch.setattr(resolve, "RUNS", 1)
+    resolve._RUNS.clear()  # pylint: disable=protected-access
+    assert _resolve(lines, {"lo": lo, "hi": hi})[0] == first and runs
+    assert len(resolve._RUNS) == 1  # pylint: disable=protected-access
 
 
 def test_a_written_table_resolves_nothing():
