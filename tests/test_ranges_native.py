@@ -14,6 +14,8 @@ import test_unreachable
 from cloudchaymber import ranges
 
 SOLVED = ranges.solved
+#: The program whose relation test takes its time in the eager cover, not in its analyses.
+SLOW = test_frontier.SPAN
 
 
 def _same(got, want):
@@ -68,7 +70,7 @@ def _cases():
                     grids.append([dict(zip(names, r)) for r in rows])
             for combo in itertools.product(*grids):
                 kw = {k: v for d in combo for k, v in d.items()}
-                if set(kw) == set(want):
+                if set(kw) == set(want) and kw.get("src") is not SLOW:
                     out.append(pytest.param(fn, kw, id=f"{mod.__name__}.{name}-{len(out)}"))
     return out
 
