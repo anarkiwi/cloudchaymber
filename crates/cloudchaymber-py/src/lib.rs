@@ -2,6 +2,7 @@
 //! cloudchaymber-pcode, cloudchaymber-sem's opcode tables and cloudchaymber-flow's worklist.
 
 mod flow;
+mod image;
 mod sem;
 
 use cloudchaymber_pcode::{instantiate_bytes, Ctrl, Insn, Op, Pen, Slot, Space, Vn};
@@ -260,6 +261,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sem::sem, m)?)?;
     m.add_submodule(&flow::module(m.py())?)?;
     m.add_class::<Cpu>()?;
+    m.add_class::<image::Image>()?;
     m.add("UNIQUE_SIZE", cloudchaymber_pcode::UNIQUE_SIZE)?;
     m.add("OPCODES", cloudchaymber_sem::OPCODES.to_vec())?;
     m.add("REGISTERS", cloudchaymber_sem::REGISTERS.to_vec())?;

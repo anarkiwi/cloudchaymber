@@ -557,34 +557,6 @@ def top(name):
     return 3 if SIZE[name] == 2 else (1 << 256) - 1
 
 
-def _bits(m):
-    """The set of the indexes where boolean array ``m`` is true."""
-    return int.from_bytes(np.packbits(m, bitorder="little").tobytes(), "little")
-
-
-def _set(name, g):
-    """The value set of output ``name`` over the values ``g``."""
-    if SIZE[name] == 2:
-        return int((g == 0).any()) | int((g != 0).any()) << 1
-    return _bits(np.bincount(np.ravel(g), minlength=256) > 0)
-
-
-def _gather(op, out, axes, mem, inputs):
-    """Output ``out`` over the members ``mem`` of its ``axes``, one axis per of ``inputs``."""
-    t = table(op, out)
-    if t is not None:
-        g = t
-        for k, a in enumerate(axes):
-            if len(mem[a]) < SIZE[a]:
-                g = np.take(g, mem[a], axis=k)
-    else:
-        g = np.broadcast_to(
-            evaluate(op, dict(zip(axes, np.ix_(*(mem[a] for a in axes)))))[out],
-            [len(mem[a]) for a in axes],
-        )
-    return np.reshape(g, [len(mem[a]) if a in axes else 1 for a in inputs])
-
-
 @lru_cache(maxsize=None)
 def _kin(op):
     """The first opcode of ``op``'s value semantics (its inputs, outputs and compiled steps)."""
@@ -599,73 +571,86 @@ def _semantics(op):
     return v.inputs, tuple(v.outs.items()), v.steps, tuple(v.slots.items())
 
 
+def _rels(v):
+    """Per branch flag ``F`` an output of :class:`Values` ``v`` reads inputs for and data
+    register ``R`` related to it, ``(F, R)``: ``R`` an output reading an input ``F`` reads, or
+    an input ``F`` reads that is no output."""
+    out = []
+    for f in BRANCH_FLAGS:
+        if v.outs.get(f) is None:
+            continue
+        for r in DATA_REGS:
+            if r in v.outs:
+                if v.outs[r] is not None and set(v.outs[r]) & set(v.outs[f]):
+                    out.append((f, r))
+            elif r in v.outs[f]:
+                out.append((f, r))
+    return tuple(out)
+
+
+@lru_cache(maxsize=None)
+def _native_image(op):
+    """``(image, outputs, relations)``: the native image of opcode ``op``'s :class:`Values`,
+    its outputs' names and its relations ``(flag, register)`` (:func:`_rels`)."""
+    from .. import _native  # pylint: disable=import-outside-toplevel
+
+    v = values(op)
+    ix = {a: k for k, a in enumerate(v.inputs)}
+
+    def arg(x):
+        if x[0] == "in":
+            return ("in", ix[x[1]]) if x[1] in ix else ("k", 0)
+        return x
+
+    names = tuple(v.outs)
+    steps = [(s, mn, arg(a), arg(b), i, o) for s, mn, a, b, i, o in v.steps]
+    outs = [
+        (
+            None if v.outs[o] is None else [ix[a] for a in v.outs[o]],
+            arg(v.slots[o]) if o in v.slots else ("k", 0),
+            SIZE.get(o) == 2,
+        )
+        for o in names
+    ]
+    rels = _rels(v)
+    spec = [
+        (names.index(f), r in v.outs, names.index(r) if r in v.outs else ix[r]) for f, r in rels
+    ]
+    return _native.Image([SIZE[a] for a in v.inputs], steps, outs, spec), names, rels
+
+
 def image(op, sets):
     """``(outs, rel)`` of opcode ``op`` from the value sets ``sets`` of its inputs
     (``values(op).inputs``; a byte's a 256-bit set, a flag's two bits): ``outs`` per output its
     values, ``rel`` per written branch flag ``F`` and register ``R`` it depends on with ``R``,
-    ``(P0, P1)`` the values ``R`` holds after it where ``F`` is 0 and 1 (the flag's preimage)."""
+    ``(P0, P1)`` the values ``R`` holds after it where ``F`` is 0 and 1 (the flag's preimage).
+    No values for some input give none of any output; more combinations than :data:`LIMIT`
+    every value of each and no ``rel``."""
     return _image(_kin(op), sets)
 
 
 @lru_cache(maxsize=1 << 16)
-def _image(op, sets):  # pylint: disable=too-many-locals
+def _image(op, sets):
     """:func:`image` of the first opcode ``op`` of its value semantics."""
-    v = values(op)
-    mem = {a: members(a, s) for a, s in zip(v.inputs, sets)}
-    if any(m.size == 0 for m in mem.values()):
-        return {o: 0 for o in v.outs}, {}
-    if math.prod(len(m) for m in mem.values()) > LIMIT:
-        return {o: top(o) for o in v.outs}, {}
-    got, outs = {}, {}
-    for o, axes in v.outs.items():
-        if axes is None:
-            outs[o] = top(o)
-            continue
-        got[o] = _gather(op, o, axes, mem, v.inputs)
-        outs[o] = _set(o, got[o])
-    rel = {}
-    for f in BRANCH_FLAGS:
-        if f not in got:
-            continue
-        for r in DATA_REGS:
-            if r in v.outs:
-                if r not in got or not set(v.outs[r]) & set(v.outs[f]):
-                    continue
-                g = got[r]
-            elif r in v.outs[f]:
-                g = np.reshape(mem[r], [len(mem[a]) if a == r else 1 for a in v.inputs])
-            else:
-                continue
-            key = (np.asarray(g, np.intp) << 1) | (got[f] != 0)
-            seen = np.bincount(key.ravel(), minlength=512) > 0
-            rel[(f, r)] = (_bits(seen[0::2]), _bits(seen[1::2]))
-    return outs, rel
+    img, names, rels = _native_image(op)
+    outs, rel = img.image(sets)
+    return dict(zip(names, outs)), dict(zip(rels, rel))
+
+
+def outputs(op, out, many):
+    """Output ``out`` of opcode ``op`` from each tuple of input value sets of list ``many``, as
+    :func:`image` gives it."""
+    img, names, _ = _native_image(_kin(op))
+    return img.outputs(names.index(out), many)
 
 
 def member_images(op, out, sets, k):
     """``{x: values}``: per member ``x`` of input ``k``'s set in ``sets``, output ``out`` of
-    opcode ``op`` as :func:`image` gives it from ``sets`` with input ``k`` holding ``x`` alone;
-    one evaluation over every member."""
-    op = _kin(op)
-    v = values(op)
-    mem = {a: members(a, s) for a, s in zip(v.inputs, sets)}
-    name, axes = v.inputs[k], v.outs[out]
-    xs = [int(x) for x in mem[name]]
-    rest = [m for a, m in mem.items() if a != name]
-    if any(m.size == 0 for m in rest):
-        return dict.fromkeys(xs, 0)
-    if axes is None or math.prod(len(m) for m in rest) > LIMIT:
-        return dict.fromkeys(xs, top(out))
-    g = _gather(op, out, axes, mem, v.inputs)
-    if name not in axes:
-        return dict.fromkeys(xs, _set(out, g))
-    rows = np.moveaxis(g, k, 0).reshape(len(xs), -1)
-    if SIZE[out] == 2:
-        return {x: int((r == 0).any()) | int((r != 0).any()) << 1 for x, r in zip(xs, rows)}
-    seen = np.zeros((len(xs), 256), dtype=bool)
-    seen[np.arange(len(xs))[:, None], rows] = True
-    packed = np.packbits(seen, axis=1, bitorder="little")
-    return {x: int.from_bytes(p.tobytes(), "little") for x, p in zip(xs, packed)}
+    opcode ``op`` as :func:`image` gives it from ``sets`` with input ``k`` holding ``x`` alone."""
+    name = values(_kin(op)).inputs[k]
+    xs = [int(x) for x in members(name, sets[k])]
+    many = [sets[:k] + (1 << x,) + sets[k + 1 :] for x in xs]
+    return dict(zip(xs, outputs(op, out, many)))
 
 
 @lru_cache(maxsize=None)

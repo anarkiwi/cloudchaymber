@@ -413,3 +413,80 @@ def test_instance_binds_operand_bytes_to_their_locations():
     assert got["A"] == {"Y", "lo", "hi", 0x1235}
     assert semantics.instance(0xA9, [], [], ops)[0]["A"] == {"lo"}
     assert semantics.instance(0x8D, [], [0x1234], ops)[0] == {0x1234: {"A"}}
+
+
+def _reference_image(op, sets):
+    """:func:`semantics.image` by brute force: every output over every combination of the
+    input members, each by :func:`semantics.evaluate`."""
+    v = semantics.values(op)
+    mem = {a: semantics.members(a, s) for a, s in zip(v.inputs, sets)}
+    if any(m.size == 0 for m in mem.values()):
+        return {o: 0 for o in v.outs}, {}
+    if np.prod([len(m) for m in mem.values()], dtype=np.int64) > semantics.LIMIT:
+        return {o: semantics.top(o) for o in v.outs}, {}
+    grid = dict(zip(v.inputs, np.ix_(*mem.values())))
+    shape = [len(m) for m in mem.values()]
+    got = {
+        o: np.broadcast_to(np.asarray(g) & 0xFF, shape)
+        for o, g in semantics.evaluate(op, grid).items()
+    }
+
+    def values_of(o, g):
+        if semantics.SIZE[o] == 2:
+            return int((g == 0).any()) | int((g != 0).any()) << 1
+        return _byteset(np.unique(g).tolist())
+
+    outs = {o: values_of(o, got[o]) if o in got else semantics.top(o) for o in v.outs}
+    rel = {}
+    for f, r in semantics._rels(v):  # pylint: disable=protected-access
+        reg = got[r] if r in v.outs else np.broadcast_to(grid[r], shape)
+        flag = got[f] != 0
+        rel[(f, r)] = (
+            _byteset(np.unique(reg[~flag]).tolist()),
+            _byteset(np.unique(reg[flag]).tolist()),
+        )
+    return outs, rel
+
+
+def _wide_set(rng, name):
+    if semantics.SIZE[name] == 2:
+        return int(rng.integers(1, 4))
+    kind = rng.integers(0, 4)
+    if kind == 0:
+        return semantics.top(name)
+    n = int(rng.choice([1, 2, 7, 40, 200]))
+    return _byteset(rng.choice(256, size=n, replace=False).tolist())
+
+
+@pytest.mark.parametrize("op", range(256), ids=lambda op: f"{op:02X}")
+def test_each_native_image_is_the_brute_force_image(op):
+    """:func:`semantics.image`, by tables or by evaluating each combination, gives what
+    evaluating every combination of the members with numpy gives, outputs and relations."""
+    v = semantics.values(op)
+    rng = np.random.default_rng(1000 + op)
+    for _ in range(12):
+        sets = tuple(_wide_set(rng, a) for a in v.inputs)
+        want = _reference_image(op, sets)
+        assert (
+            semantics._image.__wrapped__(  # pylint: disable=protected-access
+                semantics._kin(op), sets  # pylint: disable=protected-access
+            )
+            == want
+        ), sets
+        for o in v.outs:
+            assert semantics.outputs(op, o, [sets]) == [want[0][o]]
+
+
+def test_a_native_image_takes_as_many_sets_as_inputs():
+    """The native image refuses sets not one per input, or an output it does not have."""
+    img, names, _ = semantics._native_image(  # pylint: disable=protected-access
+        semantics.opcode("ADC", "abs")
+    )
+    with pytest.raises(ValueError):
+        img.image((1, 2))
+    with pytest.raises(ValueError):
+        img.outputs(len(names), [])
+    with pytest.raises(ValueError):
+        _native.Image([256], [(0, "INT_MULT", ("k", 0), ("k", 0), 1, 1)], [], [])
+    with pytest.raises(ValueError):
+        _native.Image([256], [(0, "INT_ADD", ("q", 0), ("k", 0), 1, 1)], [], [])

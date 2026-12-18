@@ -7,6 +7,7 @@ import pytest
 from asm import assemble
 
 from cloudchaymber import frontier as F
+from cloudchaymber import ranges
 from cloudchaymber.flow import graph as F_graph
 from cloudchaymber.flow.graph import store_bytes, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits
@@ -55,6 +56,63 @@ t3:     RTS
         (lab["b2"], lab["never"]): f"Z is 1 before ${lab['b2']:04X}",
         (lab["b3"], lab["b3"] + 2): f"C is 1 before ${lab['b3']:04X}",
     }
+
+
+def test_a_proof_ends_once_every_side_asked_is_refuted(monkeypatch):
+    """The analysis of a group stops once each side asked has its flag's value possible at
+    its branch, with the proof the whole fixpoint gives: none; a provable side runs it to the
+    fixpoint."""
+    src = """
+play:   LDX #$00
+loop:   INX
+b1:     BNE loop
+        LDA $02
+        CLC
+        ADC #$01
+        STA $02
+b2:     BCC done
+        INC $03
+done:   JMP loop
+"""
+    steps = []
+    analyse = F.analyse
+
+    def counted(code, orphans=True, stop=None):
+        got = ranges.solved(code, orphans, stop)
+        steps.append(sum(got.stats.values()))
+        return got.IN
+
+    monkeypatch.setattr(F, "analyse", counted)
+    got, _ = _static(src)
+    assert not got
+    monkeypatch.setattr(F, "_refuted", lambda asked: (frozenset(), lambda n, s: False))
+    whole, _ = _static(src)
+    assert whole == got and steps[0] < steps[1]
+    monkeypatch.setattr(F, "analyse", analyse)
+
+
+def test_refuted_watches_each_branch_until_its_sides_values_are_possible():
+    """``_refuted`` watches the branches of the sides asked; each state joined there clears
+    the sides whose flag value it allows, and the condition holds once none is left."""
+    asked = {(0x10, 0x20): ("Z", 1), (0x10, 0x12): ("Z", 0), (0x30, 0x40): ("C", 0)}
+    nodes, until = F._refuted(asked)  # pylint: disable=protected-access
+
+    class S:  # pylint: disable=too-few-public-methods
+        def __init__(self, flags):
+            self.flags = flags
+
+    assert nodes == {0x10, 0x30}
+    z = F._FLAGS.index("Z")  # pylint: disable=protected-access
+    c = F._FLAGS.index("C")  # pylint: disable=protected-access
+    one = [0, 0, 0, 0]
+    one[z] = 0b10
+    assert not until(0x10, S(tuple(one)))
+    both = [0, 0, 0, 0]
+    both[z] = 0b11
+    assert not until(0x10, S(tuple(both)))
+    zero = [0, 0, 0, 0]
+    zero[c] = 0b01
+    assert until(0x30, S(tuple(zero)))
 
 
 def test_a_guard_on_every_path_and_a_join_that_loses_it():

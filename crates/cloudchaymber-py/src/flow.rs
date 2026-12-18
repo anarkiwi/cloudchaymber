@@ -27,6 +27,7 @@ struct Fns<'py> {
     transfer: Bound<'py, PyAny>,
     refine: Bound<'py, PyAny>,
     calls: Option<Bound<'py, PyAny>>,
+    stop: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
 }
 
 /// One solve: `_Run` of `flow/solve.py`.
@@ -49,6 +50,7 @@ struct Run<'py> {
     work: Worklist<u32>,
     inn: Bound<'py, PyDict>,
     exit: Bound<'py, PyDict>,
+    halted: bool,
 }
 
 impl<'py> Run<'py> {
@@ -92,9 +94,14 @@ impl<'py> Run<'py> {
                 new
             }
         };
-        self.inn.set_item(n, new)?;
+        self.inn.set_item(n, &new)?;
         let (i, rank) = (self.id(n)?, self.rank(n)?);
         self.work.push(i, rank);
+        if let Some((nodes, until)) = &self.fns.stop {
+            if nodes.contains(n)? && until.call1((n, new))?.is_truthy()? {
+                self.halted = true;
+            }
+        }
         Ok(())
     }
 
@@ -212,9 +219,12 @@ impl<'py> Run<'py> {
         }
         loop {
             while let Some(i) = self.work.pop() {
+                if self.halted {
+                    return Ok(());
+                }
                 self.step(i)?;
             }
-            if orphan.is_none() {
+            if self.halted || orphan.is_none() {
                 return Ok(());
             }
             let pred = self.graph.getattr("pred")?;
@@ -249,9 +259,11 @@ impl<'py> Run<'py> {
 
 /// `(IN, exit, steps)`: the fixpoint of `transfer` over `graph` from `init`, as
 /// `flow.solve.solve` gives it (`steps` per node in the order first stepped); `lattice` joins
-/// (and widens at `graph.heads` where `widen`), `callers` names each callee's call nodes.
+/// (and widens at `graph.heads` where `widen`), `callers` names each callee's call nodes;
+/// `stop` `(nodes, until)` ends the solve once `until(n, state)` is true of a state joined at
+/// one of `nodes`, the states then partial.
 #[pyfunction]
-#[pyo3(signature = (graph, lattice, transfer, init, refine, calls, widen, order, orphan, callers))]
+#[pyo3(signature = (graph, lattice, transfer, init, refine, calls, widen, order, orphan, callers, stop=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve<'py>(
     py: Python<'py>,
@@ -265,6 +277,7 @@ pub fn solve<'py>(
     order: &str,
     orphan: &Bound<'py, PyAny>,
     callers: Bound<'py, PyDict>,
+    stop: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyList>)> {
     let order = Order::named(order)
         .ok_or_else(|| PyValueError::new_err(format!("no solver order {order:?}")))?;
@@ -302,6 +315,7 @@ pub fn solve<'py>(
             transfer,
             refine,
             calls,
+            stop,
         },
         graph: graph.clone(),
         tag: PyString::new(py, "return"),
@@ -312,6 +326,7 @@ pub fn solve<'py>(
         work: Worklist::new(order),
         inn: PyDict::new(py),
         exit: PyDict::new(py),
+        halted: false,
     };
     run.run(init, orphan)?;
     let steps = PyList::empty(py);
