@@ -525,7 +525,7 @@ def _compiled(steps, small):
     for o, d, _ in small:
         g = np.broadcast_to(got[o], [SIZE[a] for a in axes])
         index = tuple(slice(None) if a in d else 0 for a in axes)
-        out[o] = np.ascontiguousarray(g[index], dtype=np.uint8)
+        out[o] = np.asarray(g[index], dtype=np.uint8, order="C")
     return out
 
 

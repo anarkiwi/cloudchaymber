@@ -1229,3 +1229,16 @@ def test_sparse_bits_across_three_roots():
     assert got.relation._sat.shape == (4, 4, 4)
     assert len(got.relation) == 65536
     assert got.relation[(126, 254)] == ((1, 1), (128, 0))
+
+
+@pytest.mark.parametrize("setter, expected", [("SEC", ((0, 0),)), ("CLC", ())])
+def test_need_constant_carry(setter, expected):
+    """A fixed carry gives an unconditional or impossible branch without roots."""
+    src = f"""
+play:   {setter}
+br:     BCS arm
+        RTS
+arm:    RTS
+"""
+    got, _ = _need(src, ("br", "arm"), (0,))
+    assert got.roots == () and got.cubes == expected
