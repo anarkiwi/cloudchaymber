@@ -177,6 +177,11 @@ map full byte values to their representatives and expand just the requested row.
   other value roots' values (for example, the other byte of a `CMP abs`) to the first
   root's cover. Each cover is solved when its key is asked for, with the key's bits the side
   does not need (`mask`) ignored, so a caller pays only for the keys it looks up.
+  For callers looking up specific rows, `need(..., rows=True)` returns a `Rows`
+  object with the same indexing and exact covers. Each lookup evaluates the first
+  root's domain with the other roots fixed to the key. Memory scales with the
+  chain length and first domain alone. The global dependency `mask` is then
+  unavailable (`None`) for multi-root predicates.
 
 `cover(sat, bits=8)` is the cover itself, over a boolean array of the `2**bits` values.
 
