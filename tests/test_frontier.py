@@ -569,7 +569,7 @@ arm:    INC $FE
 def _eager(relation):
     """The relation as every key's cover from the first root's values with the others at
     exactly that key, no bit ignored."""
-    sat = relation._sat  # pylint: disable=protected-access
+    sat = relation._sat[np.ix_(*relation._indices)]
     rows = np.packbits(np.moveaxis(sat, 0, -1).reshape(-1, sat.shape[0]), axis=1, bitorder="little")
     bits = sat.shape[0].bit_length() - 1
     return {
@@ -1183,3 +1183,49 @@ def test_a_patched_branch_s_given_targets_and_an_offset_of_zero():
     assert need.cubes == ((0xFF, 0),)
     taken = F.need(img, executed, edges, F.Frontier(br, lab["arm"] + 2, True, ()), fetches=fetches)
     assert taken.cubes == ((0xFF, lab["arm"] + 2 - br - 2),)
+
+
+def test_random_chains_against_dense_grid():
+    rng = np.random.default_rng(32)
+    x, y = np.indices((256, 256), dtype=np.uint8, sparse=True)
+    binary = {0x05: np.bitwise_or, 0x25: np.bitwise_and, 0x45: np.bitwise_xor}
+    for _ in range(64):
+        code = [0xA5, 0xFB]
+        acc = x
+        for j in range(6):
+            op = int(rng.choice(list(binary)))
+            if j == 2 or rng.integers(2):
+                code.extend((op, 0xFC))
+                acc = binary[op](acc, y)
+            else:
+                value = int(rng.integers(256))
+                code.extend((op + 4, value))
+                acc = binary[op](acc, value)
+        branch = len(code)
+        pcs = list(range(0, branch + 1, 2))
+        image = bytes([*code, 0xD0, 2]) + bytes(256)
+        got = F.need(image, pcs, zip(pcs, pcs[1:]), (branch, branch + 4))
+        dense = acc != 0
+        expected = tuple(
+            sum(
+                bit
+                for bit in (1 << i for i in range(8))
+                if np.any(dense != np.take(dense, np.arange(256) ^ bit, axis=k))
+            )
+            for k in range(2)
+        )
+        assert got.mask == expected, code
+        rel = got.relation
+        assert np.array_equal(rel._sat[np.ix_(*rel._indices)], dense), code
+        key = int(rng.integers(256))
+        assert rel[(key,)] == F.cover(dense[:, key]), code
+
+
+def test_sparse_bits_across_three_roots():
+    image = bytes.fromhex("a5 fb 05 fc 45 fd 29 81 d0 02") + bytes(256)
+    pcs = [0, 2, 4, 6, 8]
+    got = F.need(image, pcs, zip(pcs, pcs[1:]), (8, 12))
+    assert got.mask == (129, 129, 129)
+    assert got.relation._sat.shape == (4, 4, 4)
+    assert len(got.relation) == 65536
+    assert got.relation[(126, 254)] == ((1, 1), (128, 0))

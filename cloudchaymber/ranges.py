@@ -1115,7 +1115,7 @@ def _raising(until):
     return call
 
 
-def _native_solved(code, orphans, stop):
+def _native_solved(code, orphans, stop, rounds=None, changed=None):
     """:func:`solved` by the native analysis (``_native.ranges``); NotImplementedError where it
     does not take ``code``."""
     from . import _native  # pylint: disable=import-outside-toplevel
@@ -1128,6 +1128,8 @@ def _native_solved(code, orphans, stop):
         bool(orphans),
         State,
         None if stop is None else (frozenset(stop[0]), _raising(stop[1])),
+        rounds,
+        changed,
     )
     return Result(
         IN,
@@ -1137,6 +1139,55 @@ def _native_solved(code, orphans, stop):
         _lazy(_refine, code),
         RegState.join,
     )
+
+
+def _affected(graph, changed):
+    """Invalid states and summaries, and the intact inputs needed to rebuild them.
+
+    A singleton becoming a set can introduce a new register link. Joining the old
+    state with the new one would discard that link.
+    """
+    calls = callers(graph)
+    invalid, exits, pending = set(), set(), list(changed)
+    while pending:
+        n = pending.pop()
+        if n in invalid:
+            continue
+        invalid.add(n)
+        pending.extend(graph.out(n))
+        for f in graph.rets.get(n, ()):
+            if f not in exits:
+                exits.add(f)
+                pending.extend(graph.calls[c][1] for c in calls.get(f, ()))
+    boundary = {p for n in invalid for p in graph.pred.get(n, ())}
+    boundary.update(n for n, fs in graph.rets.items() if exits.intersection(fs))
+    return sorted(boundary - invalid), invalid, exits
+
+
+class _Rounds:
+    """Range solutions on one graph with growing memory bounds and no orphan seeds."""
+
+    def __init__(self):
+        from . import _native  # pylint: disable=import-outside-toplevel
+
+        self.native = _native.ranges.Rounds()
+        self.previous = None
+
+    def solve(self, code, changed):
+        """Revisit loads affected by the added values and propagate their effects."""
+        seeds, invalid, exits = _affected(code.graph, changed)
+        if self.native is not None:
+            try:
+                return _native_solved(code, False, None, self.native, (seeds, invalid, exits))
+            except NotImplementedError:
+                self.native = None
+        if self.previous is not None:
+            self.previous = Result(
+                {n: s for n, s in self.previous.IN.items() if n not in invalid},
+                {f: s for f, s in self.previous.exit.items() if f not in exits},
+            )
+        self.previous = _python_solved(code, False, None, self.previous, seeds)
+        return self.previous
 
 
 def solved(code, orphans=True, stop=None, native=True):
@@ -1151,6 +1202,10 @@ def solved(code, orphans=True, stop=None, native=True):
             pass
         except _Raised as e:
             raise e.__cause__
+    return _python_solved(code, orphans, stop)
+
+
+def _python_solved(code, orphans, stop, previous=None, changed=()):
     return solve(
         code.graph,
         code.memo,
@@ -1160,6 +1215,8 @@ def solved(code, orphans=True, stop=None, native=True):
         calls=_calls(code),
         orphans=top(None, code.unknown_d) if orphans else None,
         stop=stop,
+        previous=previous,
+        changed=changed,
     )
 
 

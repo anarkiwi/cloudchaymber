@@ -263,7 +263,7 @@ impl<'py> Run<'py> {
 /// `stop` `(nodes, until)` ends the solve once `until(n, state)` is true of a state joined at
 /// one of `nodes`, the states then partial.
 #[pyfunction]
-#[pyo3(signature = (graph, lattice, transfer, init, refine, calls, widen, order, orphan, callers, stop=None))]
+#[pyo3(signature = (graph, lattice, transfer, init, refine, calls, widen, order, orphan, callers, stop=None, previous=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve<'py>(
     py: Python<'py>,
@@ -278,6 +278,7 @@ pub fn solve<'py>(
     orphan: &Bound<'py, PyAny>,
     callers: Bound<'py, PyDict>,
     stop: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    previous: Option<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyAny>)>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyList>)> {
     let order = Order::named(order)
         .ok_or_else(|| PyValueError::new_err(format!("no solver order {order:?}")))?;
@@ -328,6 +329,17 @@ pub fn solve<'py>(
         exit: PyDict::new(py),
         halted: false,
     };
+    if let Some((inn, exit, changed)) = previous {
+        run.inn = inn;
+        run.exit = exit;
+        for node in changed.try_iter()? {
+            let node = node?;
+            if run.inn.contains(&node)? {
+                let (i, rank) = (run.id(&node)?, run.rank(&node)?);
+                run.work.push(i, rank);
+            }
+        }
+    }
     run.run(init, orphan)?;
     let steps = PyList::empty(py);
     for &i in &run.stepped {
