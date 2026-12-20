@@ -359,11 +359,11 @@ def _taken(src, side, at, values):
     return out
 
 
-def _need(src, side, *zps):
+def _need(src, side, *zps, rows=False):
     """``(need, labels)`` of ``side`` (labels) of ``src`` run once from each of ``zps`` at
     ``$FB``."""
     images, lab, executed, edges, _ = _facts(src, *zps)
-    return F.need(images[0], executed, edges, (lab[side[0]], lab[side[1]])), lab
+    return F.need(images[0], executed, edges, (lab[side[0]], lab[side[1]]), rows=rows), lab
 
 
 #: fuzz-vflag-2's arm: a voice's byte copied to the zero page and tested by ``BIT``; the arm
@@ -630,6 +630,11 @@ def test_relation_solves_each_key_as_the_eager_relation(src, zps):
     assert {k: rel[k] for k in keys} == {k: want[k] for k in keys}
     with pytest.raises(KeyError):
         _ = rel[(256,) * len(keys[0])]
+    rows, _ = _need(src, ("br", "arm"), *zps, rows=True)
+    assert rows.mask is None and rows.roots == got.roots
+    assert {k: rows.relation[k] for k in keys} == {k: want[k] for k in keys}
+    with pytest.raises(KeyError):
+        _ = rows.relation[(256,) * len(keys[0])]
     at = [r.at for r in got.roots if "value" in r.uses]
     if src in (SPAN, CARRY):
         triples = [(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(24)]
@@ -1229,3 +1234,30 @@ def test_sparse_bits_across_three_roots():
     assert got.relation._sat.shape == (4, 4, 4)
     assert len(got.relation) == 65536
     assert got.relation[(126, 254)] == ((1, 1), (128, 0))
+
+
+def test_wide_relation_row():
+    src = """
+play:   LDA $FB
+        EOR $FC
+        EOR $FD
+        EOR $FE
+        EOR $FF
+br:     BEQ arm
+        NOP
+arm:    RTS
+"""
+    got, _ = _need(src, ("br", "arm"), (0, 0, 0, 0, 0), rows=True)
+    assert got.relation[11, 17, 89, 3] == ((255, 11 ^ 17 ^ 89 ^ 3),)
+
+
+@pytest.mark.parametrize("op,expected", [("CLC", ()), ("SEC", ((0, 0),))])
+def test_zero_input_flag(op, expected):
+    src = f"""
+play:   {op}
+br:     BCS arm
+        NOP
+arm:    RTS
+"""
+    got, _ = _need(src, ("br", "arm"), (0,))
+    assert got.roots == () and got.cubes == expected

@@ -28,6 +28,7 @@ from .ranges import Code, _Rounds, _operand, _Op, _registers, analyse
 __all__ = [
     "Frontier",
     "Relation",
+    "Rows",
     "TAKEN",
     "frontier",
     "stored_bits",
@@ -599,9 +600,9 @@ class Need(NamedTuple):
     conditions: tuple
     path: tuple
     roots: tuple
-    mask: tuple
+    mask: tuple | None
     cubes: tuple | None
-    relation: Relation | None
+    relation: Relation | Rows | None
 
 
 class Relation(Mapping):
@@ -632,10 +633,28 @@ class Relation(Mapping):
         return int(np.prod(self._shape))
 
 
+class Rows:
+    """Exact first-root covers indexed by fixed values of all remaining roots."""
+
+    def __init__(self, nodes, roots, values, tests, domains):
+        self.nodes, self.roots, self.tests = nodes, roots, tests
+        self.bits = _size(values[0])
+        self.first, self.index = domains[0]
+        self.sizes = tuple(len(idx) for _, idx in domains[1:])
+
+    def __getitem__(self, key):
+        key = tuple(key)
+        if len(key) != len(self.sizes) or not all(0 <= v < n for v, n in zip(key, self.sizes)):
+            raise KeyError(key)
+        grid = (self.first, *key)
+        sat = _compute(self.nodes, self.roots, grid, self.tests)
+        return cover(np.broadcast_to(sat, self.first.shape)[self.index], self.bits)
+
+
 _INDIRECT = {"indx": "X", "indy": "Y"}
 
 
-def need(image, executed, edges, side, *, fetches=None):
+def need(image, executed, edges, side, *, fetches=None, rows=False):
     """The :class:`Need` of ``side`` (a :class:`Frontier` or ``(branch, target)``) of an
     executed branch of ``image``: from the branch back over the instructions of one
     predecessor in ``edges``, up to a call, a return, a patched opcode or a join, the chain of
@@ -643,7 +662,9 @@ def need(image, executed, edges, side, *, fetches=None):
     instruction of the chain sets; each value root's values evaluated through the chain by
     the opcodes' tables, nothing run. A byte of executed code no run patches (``fetches``)
     is a constant, as is the decimal flag where no executed instruction sets it. A side a
-    patched operand gives (docs/frontier.md, *Patched transfers*) needs that operand too."""
+    patched operand gives (docs/frontier.md, *Patched transfers*) needs that operand too.
+    With ``rows=True`` and multiple value roots, return :class:`Rows` as ``relation``
+    and None as ``mask``. Each lookup evaluates just the requested first-root cover."""
     image = bytes(image)
     branch, target = side[0], side[1]
     executed, fetches = frozenset(executed), fetches or {}
@@ -672,10 +693,16 @@ def need(image, executed, edges, side, *, fetches=None):
     roots.sort(key=lambda r: (r.at in S.FLAG_INPUTS, _KINDS.index(r.kind), r.pc, str(r.at)))
     values = [r for r in roots if "value" in r.uses]
     roots = tuple(values) + tuple(r for r in roots if "value" not in r.uses)
-    sat, domains = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
+    nodes, inputs, tests = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
+    domains = _domains(nodes, inputs, values)
     conditions = tuple(
         (path[k], _named(loc), v) for k in sorted(seeds) for w in cond.get(k, ()) for loc, v in w
     )
+    if rows and len(values) > 1:
+        relation = Rows(nodes, inputs, values, tests, domains)
+        return Need(branch, target, conditions, tuple(path), roots, None, None, relation)
+    grid = np.ix_(*(d for d, _ in domains))
+    sat = np.broadcast_to(_compute(nodes, inputs, grid, tests), tuple(len(d) for d, _ in domains))
     mask = tuple(int(d[_mattering(sat, k)]) for k, (d, _) in enumerate(domains))
     indices = tuple(i for _, i in domains)
     cubes = relation = None
@@ -950,10 +977,8 @@ def _domains(nodes, roots, values):
     return tuple(_domain(_size(r), x.mask) for x, r in zip(roots, values))
 
 
-def _compute(nodes, roots, values, tests):
+def _compute(nodes, roots, grid, tests):
     """Evaluate live outputs on representatives of each root's equivalence classes."""
-    domains = _domains(nodes, roots, values)
-    grid = np.ix_(*(d for d, _ in domains))
     data = dict(zip(roots, grid))
 
     def read(x):
@@ -968,7 +993,7 @@ def _compute(nodes, roots, values, tests):
             env = dict(zip(S.values(node.op).outs[node.out], args))
             data[node] = S.evaluate(node.op, env, [node.out])[node.out]
         else:
-            data[node] = t[args]
+            data[node] = t[args] if args else t.item()
     sat = True
     for ways in tests:
         took = False
@@ -978,7 +1003,7 @@ def _compute(nodes, roots, values, tests):
                 hit = hit & (np.asarray(read(x)) == value)
             took = took | hit
         sat = sat & took
-    return np.broadcast_to(sat, tuple(len(d) for d, _ in domains)), domains
+    return sat
 
 
 def _tests(ctx, ways, env, mem):
@@ -1048,7 +1073,7 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
                 env[o] = x
         if r.stack == "push" and "S" not in got:
             stack.append(0)
-    return _compute(nodes, tuple(axis.values()), values, tests)
+    return nodes, tuple(axis.values()), tests
 
 
 def _data(ctx, pc, r, v, env, mem, stack, axis):
