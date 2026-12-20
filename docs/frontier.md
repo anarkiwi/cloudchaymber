@@ -137,8 +137,14 @@ image values, those of `fixed` to their start values and the others to any value
 
 `need(image, executed, edges, side, *, fetches=None)` gives the `Need(branch, target,
 conditions, path, roots, mask, cubes, relation)` of a frontier side (a `Frontier` or
-`(branch, target)`). Nothing runs: each instruction is evaluated by its opcode's tables
-(`flow.semantics.table`) over every value of the chain's roots at once.
+`(branch, target)`). The analysis traces each tested flag or byte back through
+the opcode tables (`flow.semantics.table`). With constant operands fixed, it compares
+pairs of entries that differ by one input bit and keeps the bits that can change a
+requested output bit. Outputs without a table conservatively request every input bit.
+
+The chain is evaluated on the combinations of those bits. A final comparison on this
+smaller grid removes dependencies that cancel across instructions. Relation lookups
+map full byte values to their representatives and expand just the requested row.
 
 - `path` is the chain: back from the branch over the instruction of each one predecessor
   in `edges`, up to a join, a call, a return, a patched opcode or a repeat.

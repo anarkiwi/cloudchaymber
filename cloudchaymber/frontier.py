@@ -9,6 +9,7 @@ data values, by :mod:`.ranges`.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -22,7 +23,7 @@ from .flow.graph import Graph, callee_writes, store_bytes
 from .flow.memory import INDEXED
 from .flow.semantics import of
 from .isa import OPCODES, length, s8
-from .ranges import Code, _operand, _Op, _registers, analyse
+from .ranges import Code, _Rounds, _operand, _Op, _registers, analyse
 
 __all__ = [
     "Frontier",
@@ -421,26 +422,55 @@ def stored_bits(
     )
     _, var, graph = groups[0]
 
-    def step(held):
+    rounds = _Rounds()
+
+    def step(held, changed):
         code = _code(image, starts, code_bytes, var, graph, volatile, states, held, fixed, reads)
         got = dict(first)
-        for value, at in _stores(code, analyse(code, False), starts, keep, writes or {}):
+        before = analyse(code, False) if held is None else rounds.solve(code, changed).IN
+        for value, at in _stores(code, before, starts, keep, writes or {}):
             for a in at:
                 if a in got:
                     got[a] |= value
         return got
 
-    bound = step(None)
+    bound = step(None, [])
     held = {a: v | (start or {}).get(a, 0) & bound[a] for a, v in first.items()}
     grown = set()
+    readers = _readers(graph, reads or {}, held)
+    changed = []
     while True:
-        got = {a: v & bound[a] for a, v in step(held).items()}
+        got = {a: v & bound[a] for a, v in step(held, changed).items()}
         more = [a for a, v in got.items() if v & ~held[a]]
         if not more:
             return got
+        changed = sorted(set().union(*(readers[a] for a in more)))
         for a in more:
             held[a] = bound[a] if a in grown else held[a] | got[a]
             grown.add(a)
+
+
+def _readers(graph, reads, held):
+    """Nodes whose memory operands may read each growing byte."""
+    readers = {a: set() for a in held}
+    for pc, forms in graph.forms.items():
+        for a in reads.get(pc) or ():
+            if a in readers:
+                readers[a].add(pc)
+        for _, mode, opd in forms:
+            if mode == "imm":
+                opd = (pc + 1) & 0xFFFF
+            if opd is None:
+                continue
+            if mode in INDEXED:
+                wrap = 0xFF if mode.startswith("zp") else 0xFFFF
+                for i in range(256):
+                    a = (opd + i) & wrap
+                    if a in readers:
+                        readers[a].add(pc)
+            elif mode in ("imm", "zp", "abs") and opd in readers:
+                readers[opd].add(pc)
+    return readers
 
 
 def _start_values(image, states, keep):
@@ -579,23 +609,27 @@ class Relation(Mapping):
     cover solved when asked, from the first root's values taking the side with the others
     at that value, the others' bits the side does not need ignored (``mask``)."""
 
-    def __init__(self, sat, mask, bits):
-        self._sat, self._mask, self._bits = sat, tuple(mask), bits
+    def __init__(self, sat, mask, bits, indices=None):
+        self._sat, self._bits = sat, bits
+        if indices is None:
+            indices = (np.arange(1 << bits),) + tuple(
+                np.arange(n) & m for n, m in zip(sat.shape[1:], mask)
+            )
+        self._indices = indices
+        self._shape = tuple(map(len, indices[1:]))
 
     def __getitem__(self, key):
         key = tuple(key)
-        if len(key) != self._sat.ndim - 1 or not all(
-            0 <= v < n for v, n in zip(key, self._sat.shape[1:])
-        ):
+        if len(key) != len(self._shape) or not all(0 <= v < n for v, n in zip(key, self._shape)):
             raise KeyError(key)
-        row = self._sat[(slice(None),) + tuple(v & m for v, m in zip(key, self._mask))]
+        row = self._sat[(self._indices[0],) + tuple(i[v] for i, v in zip(self._indices[1:], key))]
         return _cover(ByteSet.of(row), self._bits)
 
     def __iter__(self):
-        return np.ndindex(*self._sat.shape[1:])
+        return np.ndindex(*self._shape)
 
     def __len__(self):
-        return int(np.prod(self._sat.shape[1:]))
+        return int(np.prod(self._shape))
 
 
 _INDIRECT = {"indx": "X", "indy": "Y"}
@@ -638,16 +672,17 @@ def need(image, executed, edges, side, *, fetches=None):
     roots.sort(key=lambda r: (r.at in S.FLAG_INPUTS, _KINDS.index(r.kind), r.pc, str(r.at)))
     values = [r for r in roots if "value" in r.uses]
     roots = tuple(values) + tuple(r for r in roots if "value" not in r.uses)
-    sat = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
+    sat, domains = _evaluate(ctx, sorted(seeds), cond, sliced, bound, values)
     conditions = tuple(
         (path[k], _named(loc), v) for k in sorted(seeds) for w in cond.get(k, ()) for loc, v in w
     )
-    mask = tuple(_mattering(sat, k, _size(r)) for k, r in enumerate(values))
+    mask = tuple(int(d[_mattering(sat, k)]) for k, (d, _) in enumerate(domains))
+    indices = tuple(i for _, i in domains)
     cubes = relation = None
     if len(values) <= 1:
-        cubes = cover(sat, _size(values[0]) if values else 0)
+        cubes = cover(sat[indices[0]] if values else sat, _size(values[0]) if values else 0)
     else:
-        relation = Relation(sat, mask[1:], _size(values[0]))
+        relation = Relation(sat, mask[1:], _size(values[0]), indices)
     return Need(branch, target, conditions, tuple(path), roots, mask, cubes, relation)
 
 
@@ -873,12 +908,95 @@ def _resolve(ctx, k, r, v, uses, use, root):
             use(("m", (pc + j) & 0xFFFF), address)
 
 
+@dataclass(eq=False)
+class _Expr:
+    """A root or an opcode output, with the union of bits requested by its users."""
+
+    op: int | None = None
+    out: str | None = None
+    args: tuple = ()
+    mask: int = 0
+
+
+@lru_cache(maxsize=4096)
+def _inputs(op, out, mask, constants):
+    """Input bits that can change a requested output bit with constants fixed."""
+    table = S.table(op, out)
+    if table is None:
+        return tuple(S.SIZE[a] - 1 for a in S.values(op).outs[out])
+    fixed = tuple(slice(None) if c is None else c for c in constants)
+    data = table[fixed] & mask
+    axes = iter(range(data.ndim))
+    return tuple(_mattering(data, next(axes)) if c is None else 0 for c in constants)
+
+
+@lru_cache(maxsize=512)
+def _domain(bits, mask):
+    """Sorted submasks and the index representing each original value."""
+    values = np.arange(1 << bits)
+    reps = values[values & mask == values]
+    return reps, np.searchsorted(reps, values & mask)
+
+
+def _domains(nodes, roots, values):
+    """Propagate bit demand backwards through the chain in reverse definition order."""
+    for node in reversed(nodes):
+        if node.mask:
+            constants = tuple(None if isinstance(x, _Expr) else x for x in node.args)
+            masks = _inputs(node.op, node.out, node.mask, constants)
+            for x, m in zip(node.args, masks):
+                if isinstance(x, _Expr):
+                    x.mask |= m
+    return tuple(_domain(_size(r), x.mask) for x, r in zip(roots, values))
+
+
+def _compute(nodes, roots, values, tests):
+    """Evaluate live outputs on representatives of each root's equivalence classes."""
+    domains = _domains(nodes, roots, values)
+    grid = np.ix_(*(d for d, _ in domains))
+    data = dict(zip(roots, grid))
+
+    def read(x):
+        return data.get(x, 0) if isinstance(x, _Expr) else x
+
+    for node in nodes:
+        if not node.mask:
+            continue
+        args = tuple(map(read, node.args))
+        t = S.table(node.op, node.out)
+        if t is None:
+            env = dict(zip(S.values(node.op).outs[node.out], args))
+            data[node] = S.evaluate(node.op, env, [node.out])[node.out]
+        else:
+            data[node] = t[args]
+    sat = True
+    for ways in tests:
+        took = False
+        for way in ways:
+            hit = True
+            for x, value in way:
+                hit = hit & (np.asarray(read(x)) == value)
+            took = took | hit
+        sat = sat & took
+    return np.broadcast_to(sat, tuple(len(d) for d, _ in domains)), domains
+
+
+def _tests(ctx, ways, env, mem):
+    """Bind each comparison to the expression holding its byte or flag."""
+
+    def bind(loc):
+        x = env.get(loc, 0) if isinstance(loc, str) else _byte(ctx, mem, loc[1])
+        if isinstance(x, _Expr):
+            x.mask = 255
+        return x
+
+    return [[(bind(loc), value) for loc, value in way] for way in ways]
+
+
 def _evaluate(ctx, seeds, cond, sliced, bound, values):
-    """Whether each combination of the ``values`` roots' values takes every branch of
-    ``seeds`` its way ``cond``: a boolean array, one axis per root."""
-    sizes = [1 << _size(r) for r in values]
-    grid = np.indices(sizes, sparse=True) if sizes else []
-    axis = {(r.kind, r.at, r.pc): g for r, g in zip(values, grid)}
+    """Trace opcode outputs and branch tests before choosing the roots' domains."""
+    axis = {(r.kind, r.at, r.pc): _Expr() for r in values}
+    nodes, tests = [], []
     env, mem, stack = {}, {}, []
     start = ctx.path[0] if ctx.path else None
     for (kind, at, pc), g in axis.items():
@@ -894,8 +1012,6 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
             axis[("stack", d, start)] if ("stack", d, start) in axis else 0
             for d in range(max(deep), -1, -1)
         ]
-    sat = np.ones(sizes, bool) if sizes else np.ones((), bool)
-    want = dict(cond)
     for k, pc in enumerate(ctx.path):
         for kind, a in bound.get(k, ()):
             if (kind, a, pc) in axis:
@@ -904,16 +1020,8 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
             if at_pc == pc and pc != start and kind == "stack":
                 stack[-1 - at] = g
         if k in seeds:
-            if not want.get(k):
-                continue
-            took = False
-            for way in want.get(k, ()):
-                hit = True
-                for loc, value in way:
-                    got = env.get(loc, 0) if isinstance(loc, str) else _byte(ctx, mem, loc[1])
-                    hit = hit & (np.asarray(got) == value)
-                took = took | hit
-            sat = sat & took
+            if cond.get(k):
+                tests.append(_tests(ctx, cond[k], env, mem))
             continue
         op = ctx.image[pc]
         r, v = of(*OPCODES[op]), S.values(op)
@@ -927,11 +1035,8 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
         for o, axes in v.outs.items():
             if axes is None:
                 continue
-            t = S.table(op, o)
-            if t is not None:
-                got[o] = t[tuple(np.asarray(ins.get(a, 0), np.intp) for a in axes)]
-            else:
-                got[o] = S.evaluate(op, {a: ins.get(a, 0) for a in axes}, [o])[o]
+            got[o] = _Expr(op, o, tuple(ins.get(a, 0) for a in axes))
+            nodes.append(got[o])
         store = _store_at(ctx, pc)
         for o, x in got.items():
             if o == "S":
@@ -943,7 +1048,7 @@ def _evaluate(ctx, seeds, cond, sliced, bound, values):
                 env[o] = x
         if r.stack == "push" and "S" not in got:
             stack.append(0)
-    return np.broadcast_to(sat, sizes) if sizes else sat
+    return _compute(nodes, tuple(axis.values()), values, tests)
 
 
 def _data(ctx, pc, r, v, env, mem, stack, axis):
@@ -968,15 +1073,17 @@ def _byte(ctx, mem, a):
     return mem[a] if a in mem else ctx.image[a]
 
 
-def _mattering(sat, k, bits):
-    """The bits of axis ``k``'s value on which ``sat`` depends."""
-    out = 0
-    n = sat.shape[k]
-    for i in range(bits):
-        flip = np.arange(n) ^ (1 << i)
-        if (np.take(sat, flip, axis=k) != sat).any():
-            out |= 1 << i
-    return out
+def _mattering(sat, k):
+    """Compare paired halves for each bit of a power-of-two axis using strided views."""
+    rows = np.moveaxis(sat, k, 0)
+    n = len(rows)
+    mask = 0
+    for i in range(n.bit_length() - 1):
+        step = 1 << i
+        pairs = rows.reshape((n // (2 * step), 2, step, *rows.shape[1:]))
+        if not np.array_equal(pairs[:, 0], pairs[:, 1]):
+            mask |= step
+    return mask
 
 
 def cover(sat, bits=8):

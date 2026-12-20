@@ -316,3 +316,26 @@ def test_the_memory_oracles_hold_the_code_and_the_runs_values():
     assert ByteSet.values(values[0x1000]) == (4, 9)
     assert rows[0x1000][0] == 1 << 4 and rows[0x1000][3] == 1 << 9
     assert rows[0x1000][1] == ByteSet.top
+
+
+def test_incremental_bits_revisit_only_the_affected_loop():
+    base = solve(LOOP, Bits(), _gen, {0: 0})
+    more = solve(LOOP, Bits(), _gen, {2: 256}, previous=base)
+    assert more.IN == solve(LOOP, Bits(), _gen, {0: 0, 2: 256}).IN
+    assert set(more.stats) == {1, 2, 3}
+    assert not base.IN[3] & 256
+    assert not solve(LOOP, Bits(), _gen, {2: 256}, previous=more).stats
+
+
+def test_incremental_summary_propagates_a_growing_transfer():
+    def transfer(n, s):
+        return [("return" if n == 11 else None, s | extra.get(n, 0))]
+
+    calls = Summaries(enter=lambda s: s, leave=lambda s, e, f: s | e, unknown=None)
+    extra = {10: 1}
+    base = solve(CALLS, Bits(), transfer, {0: 0}, calls=calls)
+    extra[10] |= 8
+    more = solve(CALLS, Bits(), transfer, {}, calls=calls, previous=base, changed=[10])
+    cold = solve(CALLS, Bits(), transfer, {0: 0}, calls=calls)
+    assert more.IN == cold.IN and more.exit == cold.exit
+    assert 0 not in more.stats and base.exit[10] == 1

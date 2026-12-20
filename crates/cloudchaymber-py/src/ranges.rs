@@ -6,7 +6,7 @@ use cloudchaymber_ranges::code::{
     Code, Ctrl, Form, Graph, MFrom, Memory, Mode, Op, Role, Stack, Value,
 };
 use cloudchaymber_ranges::links::{Entries, Slot};
-use cloudchaymber_ranges::solve::{solve as fixpoint, Solution};
+use cloudchaymber_ranges::solve::{resume, Solution};
 use cloudchaymber_ranges::state::{Item, Mem, State};
 use cloudchaymber_ranges::transfer::Analysis;
 use cloudchaymber_ranges::why::{Reasons, Why};
@@ -536,14 +536,29 @@ impl<'py> Py3<'py> {
     }
 }
 
+#[pyclass(unsendable)]
+#[derive(Default)]
+struct Rounds {
+    prior: Option<(Vec<u32>, Solution, Reasons)>,
+}
+
+#[pymethods]
+impl Rounds {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// `(IN, exit, steps)` of the range analysis of `code` (a `ranges.Code`) as
 /// `flow.solve.solve` gives them, its forms' roles from `roles(mn, mode)` and each callee's
 /// call nodes `callers`; `orphans` whether a node no reached node leads to starts knowing
 /// nothing; `stop` `(nodes, until)` ends it once `until(n, state)` is true of a state joined at
 /// one of `nodes`; each state a `state`. A code it does not take raises NotImplementedError.
 #[pyfunction]
-#[pyo3(signature = (code, roles, callers, orphans, state, stop=None))]
-pub fn solve<'py>(
+#[pyo3(signature = (code, roles, callers, orphans, state, stop=None, rounds=None, changed=None))]
+#[allow(clippy::too_many_arguments)]
+fn solve<'py>(
     py: Python<'py>,
     code: &Bound<'py, PyAny>,
     roles: &Bound<'py, PyAny>,
@@ -551,6 +566,12 @@ pub fn solve<'py>(
     orphans: bool,
     state: Bound<'py, PyAny>,
     stop: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    mut rounds: Option<PyRefMut<'py, Rounds>>,
+    changed: Option<(
+        Vec<u32>,
+        std::collections::HashSet<u32>,
+        std::collections::HashSet<u32>,
+    )>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyList>)> {
     let mut forms = Forms {
         keys: FxHashMap::default(),
@@ -613,7 +634,31 @@ pub fn solve<'py>(
             None => Ok(false),
         }
     };
-    let got: Solution = fixpoint(&mut a, orphans, &watched, &mut call)?;
+    let (seeds, invalid, exits) = changed.unwrap_or_default();
+    let prior =
+        rounds
+            .as_mut()
+            .and_then(|r| r.prior.take())
+            .and_then(|(old, mut solution, reasons)| {
+                if old != *pcs {
+                    return None;
+                }
+                solution.reached.retain(|&n| {
+                    if invalid.contains(&pcs[n as usize]) {
+                        solution.inn[n as usize] = None;
+                        return false;
+                    }
+                    true
+                });
+                solution.left.retain(|&n| !exits.contains(&pcs[n as usize]));
+                a.why = reasons;
+                Some(solution)
+            });
+    let dirty: Vec<_> = seeds
+        .into_iter()
+        .filter_map(|pc| ids.ids.get(&pc).copied())
+        .collect();
+    let got = resume(&mut a, orphans, &watched, &mut call, prior, &dirty)?;
     let inn = PyDict::new(py);
     for &n in &got.reached {
         let s = got.inn[n as usize]
@@ -632,12 +677,16 @@ pub fn solve<'py>(
     for &(n, k) in &got.steps {
         steps.append((pcs[n as usize], k))?;
     }
+    if let Some(mut r) = rounds {
+        r.prior = Some((pcs.clone(), got, a.why));
+    }
     Ok((inn, exit, steps))
 }
 
 /// `_native.ranges`.
 pub fn module<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
     let m = PyModule::new(py, "ranges")?;
+    m.add_class::<Rounds>()?;
     m.add_function(wrap_pyfunction!(solve, &m)?)?;
     Ok(m)
 }

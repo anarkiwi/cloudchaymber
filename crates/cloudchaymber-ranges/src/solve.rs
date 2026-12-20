@@ -212,6 +212,19 @@ pub fn solve<E>(
     watched: &[bool],
     until: &mut Until<'_, E>,
 ) -> Result<Solution, E> {
+    resume(a, orphans, watched, until, None, &[])
+}
+
+/// Continue a completed solution with growing transfer facts at `changed` nodes.
+/// The graph, node ids and reason interner must be preserved across rounds.
+pub fn resume<E>(
+    a: &mut Analysis,
+    orphans: bool,
+    watched: &[bool],
+    until: &mut Until<'_, E>,
+    previous: Option<Solution>,
+    changed: &[u32],
+) -> Result<Solution, E> {
     let n = a.code.graph.pcs.len();
     let mut run = Run {
         a,
@@ -228,6 +241,25 @@ pub fn solve<E>(
         until,
         halted: false,
     };
+    if let Some(old) = previous {
+        run.reached = old.reached;
+        run.left = old.left;
+        for &i in &run.left {
+            let k = i as usize;
+            run.exit[k] = old.exit[k].clone().map(Rc::new);
+        }
+        for (k, s) in old.inn.into_iter().enumerate() {
+            run.inn[k] = s.map(Rc::new);
+        }
+        for &i in changed {
+            let k = i as usize;
+            if run.inn[k].is_some() {
+                run.sight[k] = run.seen.len() as u32;
+                run.seen.push(i);
+                run.work.push(run.sight[k], run.a.code.graph.rank[k]);
+            }
+        }
+    }
     run.run(orphans)?;
     let unwrap = |v: Vec<Option<Rc<State>>>| -> Vec<Option<State>> {
         v.into_iter()

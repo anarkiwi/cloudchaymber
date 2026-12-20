@@ -175,3 +175,22 @@ def test_a_node_past_the_native_ids_is_solved_in_python():
     want = SOLVED(code, native=False)
     assert far in want.IN
     _same(SOLVED(code), want)
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("name", ["mask", "sum", "call", "unbounded"])
+def test_incremental_memory_matches_fresh_solution(name, native):
+    rounds = ranges._Rounds()
+    if not native:
+        rounds.native = None
+    code = test_ranges._held(name, 1)
+    (address,) = code.memory.data
+    readers = [pc for pc, forms in code.forms.items() if any(op == address for _, _, op in forms)]
+    assert readers
+    for bits in (1, 3, 259):
+        memory = ranges.oracles.CodeOnly(code.memory.consts, (), {address: bits})
+        current = ranges.Code(code.graph, memory)
+        got = rounds.solve(current, readers)
+        fresh = SOLVED(current, False)
+        assert got.IN == fresh.IN and got.exit == fresh.exit
+    assert not rounds.solve(current, []).stats

@@ -201,6 +201,17 @@ back into Python for each transfer, refinement, join, widening and summary; the 
 Python values. deity-informant's native value-set analysis runs on the same crate's
 `Fixpoint`.
 
+For a completed solve on the same graph, `solve(..., previous=result)` joins additional
+initial facts into the saved inputs and reuses callee summaries. Pass `changed` with nodes
+whose transfers or edge refinements grew. The old result remains intact, and the new
+`stats` counts only the additional work. This requires monotone growth and solves without
+widening, orphan seeds or early termination.
+
+Within `stored_bits`, each growth round invalidates loads of the changed bytes and their
+downstream states, including dependent callee summaries and caller continuations. The
+solver reuses unaffected states and replays the edges entering the invalidated region.
+This preserves register links that can first appear when a singleton grows into a set.
+
 The index-range analysis is native whole: `ranges.solved(code, orphans, stop, native=True)`
 hands the `Code` to `_native.ranges.solve` (the `cloudchaymber-ranges` crate), which reads its
 graph, forms (each role and value semantics from `ranges._native_role`, the images

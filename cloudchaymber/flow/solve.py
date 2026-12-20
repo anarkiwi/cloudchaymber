@@ -65,6 +65,8 @@ def solve(  # pylint: disable=too-many-arguments
     order="rpo",
     orphans=None,
     stop=None,
+    previous=None,
+    changed=(),
 ):
     """The fixpoint (:class:`Result`) of ``transfer`` over ``graph`` from ``init`` ``{node:
     state}``, ``direction`` forward or backward, ``calls`` :class:`Summaries`, ``widen`` at
@@ -72,7 +74,11 @@ def solve(  # pylint: disable=too-many-arguments
     ``stop`` ``(nodes, until)`` ends the solve early, its states partial, once ``until(n,
     state)`` is true of the state joined at one of ``nodes``: each state a join of those
     before, a fact that holds of a partial one holds of the fixpoint's where it grows with
-    the join."""
+    the join. With a completed `previous` result on the same graph, join additional
+    initial facts and revisit the nodes in `changed` whose transfer or refinement grew.
+    Requires monotone growth without orphans or widening."""
+    if previous is not None and (widen or orphans is not None):
+        raise ValueError("incremental solves require no widening or orphan seeds")
     if direction == "backward":
         graph = graph.reversed()
     refine = _same if refine is None else refine
@@ -88,6 +94,7 @@ def solve(  # pylint: disable=too-many-arguments
         orphans,
         callers(graph),
         None if stop is None else (frozenset(stop[0]), stop[1]),
+        None if previous is None else (previous.IN.copy(), previous.exit.copy(), changed),
     )
     stats = collections.Counter(dict(steps))
     return Result(IN, exit_, stats, transfer, refine, lattice.join)
