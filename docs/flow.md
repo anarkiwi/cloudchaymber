@@ -11,6 +11,7 @@ the stored-first bytes of the C generator (`cgen.stored_first`).
 | `flow.lattice` | the lattices: `ByteSet`, `Bits`, `Interval`, `MustSet`, `Tags`, `Flat`, `Why`, `Map`, `Stack`, `Product`, `Links` |
 | `flow.graph` | `Graph` (`of_lift`, `of_facts`, `of_ir`) and `UnionFind` |
 | `flow.solve` | `solve`, its `Result` and `Summaries` |
+| `flow.conditions` | `conditions`: what each conditional branch compares |
 | `flow.memory` | the memory oracles `CodeOnly` and `Facts`, and `check` |
 
 ## Semantics
@@ -27,6 +28,10 @@ past them is none) and the operand bytes a store may patch, without lifting each
 again. With `addressed` a loaded value also depends on its address's inputs (the index
 register, the pointer bytes): the flow a run's taint follows, where the explicit flow does
 not.
+
+`semantics.expressions(op)` gives each output's defining tree of P-Code operations from the same
+run, a result the decimal flag selects (`ADC`, `SBC`, `ARR`, `ISC`, `RRA`) kept as one node of its
+mnemonic over its inputs.
 
 `semantics.role(op)` reads the opcode's roles off the same run: its mnemonic, mode and length,
 the registers and flags it reads and writes, its data loads and stores (none through the stack
@@ -311,3 +316,49 @@ edge, where the plain solve confirms it. On top of the table:
 darc-cyty's `extents.Program` extends it with device-register names and song data;
 `tests/runs.py` records one from concrete runs (`recorded`, and `facts_of` the facts
 `Program` takes).
+
+## Conditions
+
+`flow.conditions.conditions(mem, starts, entries=(), *, patched=None, jumps=None)` gives
+`{branch: (Condition, ...)}` for the conditional branches among the instructions at `starts` of a
+64K image. A `Condition(setter, left, relation, right)` states that `left relation right` holds
+where the branch is taken, its flag set at `setter`; a branch has one per instruction whose flag
+reaches it. `relation` is `==`, `!=`, `<` or `>=`, unsigned.
+
+```python
+from cloudchaymber.flow.conditions import conditions
+
+mem = bytearray(0x10000)
+mem[0x1000:0x100A] = bytes.fromhex("bd0012290fc905f00160")  # LDA $1200,X; AND #$0F; CMP #5; BEQ
+conditions(mem, [0x1000, 0x1003, 0x1005, 0x1007, 0x1009])[0x1007]
+# (Condition(setter=0x1005,
+#            left=("&", ("load", "absx", 0x1200, 0x1000), ("const", 0x0F)),
+#            relation="==", right=("const", 5)),)
+```
+
+The flag's tree (`semantics.expressions`) is read over the reaching definitions of the registers,
+flags and stacked bytes (`solve` over `Bits` and `Stack`). Values are bytes, sums modulo 256:
+
+| Expression | What it is |
+| --- | --- |
+| `("const", v)` | an immediate, or a constant of the opcode |
+| `("load", mode, address, pc)` | the byte the instruction at `pc` loads: its addressing mode names the index or pointer; `address` is its operand, None where `patched` |
+| `("in", slot)` | the register or flag as the routine is entered |
+| `("call", callee, slot, pc)` | the register or flag as the call at `pc` leaves it (`callee` None: several, or unknown) |
+| `("any", e, ...)` | one of several values: a join |
+| `("reg", slot, pc)` | the register as the instruction at `pc` finds it: around a loop, or past `LIMIT` nodes |
+| `("pull", pc)` | a pulled byte of no known push |
+| `("set", slot, pc)` | what an instruction of patched opcode leaves |
+| `(op, a, b)` | `+ - & \| ^ << >>` and the comparisons `== != < <=` |
+| `("ADC", a, m, c)`, ... | a sum or difference in the decimal mode in force, `("carry", e)` and `("overflow", e)` its flags |
+
+A compare's Z and carry relate its operands. Every other flag is its value against zero: a sign
+test is `value & $80`, `BVS` after `BIT` `memory & $40`, the carry of a shift the bit shifted out.
+A load names where the byte came from, not that it still holds it at the branch.
+
+`entries` are the starts entered from elsewhere; every callee, and the first start of a run or
+loop nothing leads to, is one. A call sets the registers its callee may write
+(`graph.callee_writes`) and every flag, so a register the callee leaves keeps the caller's value.
+A callee is any code where it leaves by an unresolved transfer. `patched` are the addresses some
+store writes: a patched immediate is a load of its own byte, a patched branch opcode is left out.
+`jumps` gives the targets of computed transfers, an `RTS` used as one included.
