@@ -14,7 +14,18 @@ import numpy as np
 
 from .. import isa
 
-__all__ = ["DERIVED", "REGISTERS", "Role", "UNKNOWN", "deps", "instance", "of", "role", "roles"]
+__all__ = [
+    "DERIVED",
+    "REGISTERS",
+    "Role",
+    "UNKNOWN",
+    "deps",
+    "expressions",
+    "instance",
+    "of",
+    "role",
+    "roles",
+]
 
 #: P-Code register offset to its name, flags without the ``F``.
 REGISTERS = isa.REGISTER_NAMES
@@ -138,6 +149,29 @@ def _reads(node):
     for x in node[1:]:
         out |= _reads(x)
     return out
+
+
+@lru_cache(maxsize=None)
+def expressions(op):
+    """``{output: tree}`` of ``op``: each register, flag and stored byte (``("S", k)``) it sets
+    as the P-Code operations ``(mnemonic, *trees)`` over its registers ``("r", name)``, data
+    bytes ``("L", k)``, operand bytes ``("O", offsets)`` and constants ``("c", value)``. A
+    result the decimal flag selects is one node ``(mnemonic of op, *inputs)``, its carry and
+    overflow ``("carry", node)`` and ``("overflow", node)``."""
+    outs, _, trees = _compile(op)
+    if not any(o in ("A", "C") and "D" in ins for o, ins in outs.items()):
+        return trees
+    leaf = {x: ("O", (x[1],)) if x[0] == "O" else x for x in outs["A"] if isinstance(x, tuple)}
+    got = (isa.OPCODES[op][0], ("r", "A"), *leaf.values(), ("r", "C"))
+    zero = ("c", 0)
+    return {
+        **trees,
+        "A": got,
+        "Z": ("INT_EQUAL", got, zero),
+        "N": ("INT_NOTEQUAL", ("INT_AND", got, ("c", 0x80)), zero),
+        "C": ("carry", got),
+        "V": ("overflow", got),
+    }
 
 
 def deps(op):
