@@ -28,7 +28,25 @@ candidate of the unresolved transfer at `src` is followed with the state propaga
 with the frame attributed to the vector. This runs inside the fixpoint, so transfers in newly
 reached code resolve too. Only the `executed` addresses (bool [65536]) and edge and interrupt
 targets that remain unreached afterwards are entered in an unknown context (any registers, SP
-and stack); their stores and loads are correspondingly imprecise.
+and stack); their stores and loads are correspondingly imprecise. They are entered at their
+roots, the lowest address of each strongly connected part of their static flow that no other
+part flows into, until none remains, so code below a root keeps the states that reach it.
+
+What the caller knows of the program's surroundings is optional too:
+
+| argument | meaning |
+|---|---|
+| `code` | bool [65536], the program's instructions (a finished decode). Each is entered as the `executed` ones are; any other address is a routine the image lacks (a ROM's), which returns at once with its registers and flags unknown and memory as it was |
+| `unmapped` | `{pc: ((lo, hi), ...)}`, the half-open ranges that are not memory to the instruction at `pc` (device registers, a bank switched out): it stores nothing there and may load any byte |
+| `stores` | `{pc: addresses}`, the addresses runs stored to (`{}` for none known). Given, a store never follows computed data either: one whose operand or pointer a computed value may patch writes only those addresses, and is in `unresolved_stores` when it may write elsewhere. Without it such a store writes everywhere its address set names, so one store through a computed pointer can leave most of memory unknown |
+| `widen` | a byte a computed value may be stored to holds any value at once. Counters in memory then settle in one step, which bounds the work on a whole program; `Writer.values` keeps what each site stores |
+
+A listing of a large program is analysed as
+
+```python
+smc = analyze(mem, [start], code=code, unmapped=unmapped, stores={}, widen=True)
+[pc for pc, exact in smc.cells[cell].writers.items() if exact]   # the stores that name the cell
+```
 
 **Domain** (`cloudchaymber.vsa`). A value of `w` bytes is the exact set of integers it may
 hold (a `256**w`-bit mask); each pcode op is evaluated over the product of its input sets with
@@ -48,18 +66,22 @@ register values that give 0 and 1; a branch on the flag narrows the register on 
 dropped. Growth of `VS` re-evaluates the instructions that read it; flags are sets, so a branch
 on a singleton flag has one feasible direction (`branches`).
 
+The fixpoint is native (`_native.NativeSmc`, cloudchaymber-sem's `vsa::smc`), on the same
+steps. `smc._Analysis` is its Python reference: it takes the nodes in the same order, so the two
+give the same tables, and it runs instead when the native one meets a state it does not follow.
+
 **Control flow** never follows computed data. Successors are static targets, RTS/RTI returns to
 addresses pushed by JSR/BRK/entry (the calling site of the state), the variants of code bytes
 that the image or constant stores put there, and the edges the runs took (`edges`). Any other target or
 opcode is recorded in `unresolved_transfers`/`unresolved_opcodes` with its candidates (observed
 targets stay listed there); a store whose address set is all of 64K is in `unresolved_stores`
-and changes no value set.
+and changes no value set (see `stores` for the others computed data addresses).
 
 **Stack pushes** are store sites: JSR and BRK push their return address (and status) at the SP
 set, and an interrupt handler's frame is a store site of its vector address (any byte), so code in the stack page has its writers too.
 
 **Cells.** For every written code byte: its writers (`exact` when the byte is the store's only
-target), `values` = `VS`, `classes` (`var` opcode, `ctrl` operand of JMP/JSR/branch/JMP (ind),
+target and the store is resolved), `values` = `VS`, `classes` (`var` opcode, `ctrl` operand of JMP/JSR/branch/JMP (ind),
 `addr` operand of a memory-mode instruction, `imm` immediate) and the instructions it belongs
 to. `values` is exact unless `data_dependent` (a writer stores a computed value), where it is a
 sound superset.

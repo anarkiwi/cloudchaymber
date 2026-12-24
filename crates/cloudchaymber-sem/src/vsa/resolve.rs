@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use super::set::{and8, iter8, min8, one8, Dense, Set, B8, NONE8, TOP8};
 use super::step::{
-    flag_slot, info, step, Fo, Index, Mem, Ov, Regs, Res, Unsupported, View, BRANCH_FLAGS, EXEC,
-    FALLTHRU, TAKEN,
+    flag_slot, info, step, Fo, Index, Mem, Memory, Ov, Regs, Res, Unsupported, View, BRANCH_FLAGS,
+    EXEC, FALLTHRU, TAKEN,
 };
 use cloudchaymber_pcode::CtrlKind;
 
@@ -65,7 +65,7 @@ fn two(b0: bool, b1: bool) -> B8 {
 }
 
 /// `smc._carry`.
-fn carry(fo: &Fo, wrote: u16, new: &Fo) -> Fo {
+pub(super) fn carry(fo: &Fo, wrote: u16, new: &Fo) -> Fo {
     let mut out: Fo = [None; 4];
     for (k, o) in fo.iter().enumerate() {
         if let Some(o) = o {
@@ -83,7 +83,7 @@ fn carry(fo: &Fo, wrote: u16, new: &Fo) -> Fo {
 }
 
 /// `smc._refine`: `(regs, fo)` restricted to `flag == value`, None when nothing remains.
-fn refine(mut regs: Regs, fo: &Fo, flag: u8, value: u32) -> Option<(Regs, Fo)> {
+pub(super) fn refine(mut regs: Regs, fo: &Fo, flag: u8, value: u32) -> Option<(Regs, Fo)> {
     let Some(Some(o)) = flag_slot(flag).map(|k| fo[k]) else {
         return Some((regs, *fo));
     };

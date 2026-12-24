@@ -5,6 +5,7 @@ mod flow;
 mod image;
 mod ranges;
 mod sem;
+mod smc;
 mod vsa;
 
 use cloudchaymber_pcode::{instantiate_bytes, Ctrl, Insn, Op, Pen, Slot, Space, Vn};
@@ -265,6 +266,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_submodule(&flow::module(m.py())?)?;
     m.add_submodule(&ranges::module(m.py())?)?;
     m.add_class::<Cpu>()?;
+    m.add_class::<smc::NativeSmc>()?;
     m.add_class::<image::Image>()?;
     m.add("UNIQUE_SIZE", cloudchaymber_pcode::UNIQUE_SIZE)?;
     m.add("OPCODES", cloudchaymber_sem::OPCODES.to_vec())?;

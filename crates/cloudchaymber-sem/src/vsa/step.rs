@@ -95,7 +95,7 @@ pub struct Info {
     /// The registers it writes, with its stack and interrupt traffic's.
     pub writes: u16,
     pub ctrl: CtrlKind,
-    len: u8,
+    pub(super) len: u8,
     /// Its table-load indexing, for an indexed load.
     pub index: Option<Index>,
     /// One past the greatest unique offset it uses.
@@ -559,7 +559,7 @@ impl Ov {
         self.get(a).is_some()
     }
 
-    fn set(&mut self, a: u16, v: B8) {
+    pub(super) fn set(&mut self, a: u16, v: B8) {
         match self.cells.binary_search_by_key(&a, |c| c.0) {
             Ok(k) => self.cells[k].1 = v,
             Err(k) => self.cells.insert(k, (a, v)),
@@ -580,6 +580,19 @@ pub struct View<'a> {
     pub ov: Rc<Ov>,
     pub reads: Option<Box<Dense>>,
     pub writes: Option<Box<Dense>>,
+}
+
+/// Memory as [`step`] sees it: value sets read and written at one address or a set of them.
+pub trait Memory {
+    fn byte(&mut self, a: u16) -> B8;
+    fn load(&mut self, addrs: &Set) -> Res<B8>;
+    fn store(&mut self, addrs: &Set, vals: &B8) -> Res<()>;
+
+    fn word(&mut self, lo: u16, hi: u16) -> Set {
+        let l = self.byte(lo);
+        let h = self.byte(hi);
+        word(&l, &h)
+    }
 }
 
 fn mark(d: &mut Option<Box<Dense>>, a: u16) {
@@ -603,8 +616,10 @@ impl<'a> View<'a> {
             writes: traced.then(dense),
         }
     }
+}
 
-    pub fn byte(&mut self, a: u16) -> B8 {
+impl Memory for View<'_> {
+    fn byte(&mut self, a: u16) -> B8 {
         mark(&mut self.reads, a);
         if let Some(v) = self.ov.get(a) {
             return *v;
@@ -616,13 +631,7 @@ impl<'a> View<'a> {
         }
     }
 
-    pub fn word(&mut self, lo: u16, hi: u16) -> Set {
-        let l = self.byte(lo);
-        let h = self.byte(hi);
-        word(&l, &h)
-    }
-
-    pub fn load(&mut self, addrs: &Set) -> Res<B8> {
+    fn load(&mut self, addrs: &Set) -> Res<B8> {
         if let Some(a) = addrs.single() {
             return Ok(self.byte(a as u16));
         }
@@ -648,7 +657,7 @@ impl<'a> View<'a> {
         Ok(or8(&out, &hit))
     }
 
-    pub fn store(&mut self, addrs: &Set, vals: &B8) -> Res<()> {
+    fn store(&mut self, addrs: &Set, vals: &B8) -> Res<()> {
         if addrs.is_empty() {
             return Err(Unsupported);
         }
@@ -707,13 +716,13 @@ fn stack(sp: &B8) -> Set {
     Set::norm(d)
 }
 
-fn push(regs: &mut Regs, view: &mut View, vals: &B8) -> Res<()> {
+fn push<M: Memory>(regs: &mut Regs, view: &mut M, vals: &B8) -> Res<()> {
     view.store(&stack(&regs[SP]), vals)?;
     regs[SP] = rot8(&regs[SP], 0xFF);
     Ok(())
 }
 
-fn pull_word(regs: &mut Regs, view: &mut View) -> Set {
+fn pull_word<M: Memory>(regs: &mut Regs, view: &mut M) -> Set {
     let sp = regs[SP];
     let mut w = Set::default();
     for s in iter8(&sp) {
@@ -745,7 +754,7 @@ fn status(regs: &Regs) -> Res<B8> {
     Ok(vals)
 }
 
-fn vector(view: &mut View, ptrs: &Set) -> Set {
+fn vector<M: Memory>(view: &mut M, ptrs: &Set) -> Set {
     if ptrs.is_top16() {
         return Set::top16();
     }
@@ -785,7 +794,7 @@ fn flag_masks(cone: &Cone, scalars: &[i64]) -> Res<(B8, B8)> {
     Ok((m0, m1))
 }
 
-fn slot_value(view: &mut View, slot: Slot, pc: u16) -> Set {
+fn slot_value<M: Memory>(view: &mut M, slot: Slot, pc: u16) -> Set {
     let at = |k: u16| pc.wrapping_add(k);
     match slot {
         Slot::Word => view.word(at(1), at(2)),
@@ -838,11 +847,11 @@ fn cone_masks(op: u8, cone: &Cone, scalars: &[i64]) -> Res<(B8, B8)> {
 
 /// `vsa.step`: execute `op` at `pc` on `regs` (updated in place) through `view`; the
 /// successors, and in `origins` the flag origins of the branch flags it sets when given.
-pub fn step(
+pub fn step<M: Memory>(
     op: u8,
     pc: u16,
     regs: &mut Regs,
-    view: &mut View,
+    view: &mut M,
     origins: Option<&mut Fo>,
 ) -> Res<Vec<Succ>> {
     let inf = info(op);
