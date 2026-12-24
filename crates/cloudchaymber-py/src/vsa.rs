@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyInt, PyList, PyTuple};
 
 /// The Python int of little-endian `bytes`.
-fn int_of<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn int_of<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     if bytes.len() <= 8 {
         let mut b = [0u8; 8];
         b[..bytes.len()].copy_from_slice(bytes);
@@ -23,7 +23,7 @@ fn int_of<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     )
 }
 
-fn set_int<'py>(py: Python<'py>, s: &Set) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn set_int<'py>(py: Python<'py>, s: &Set) -> PyResult<Bound<'py, PyAny>> {
     int_of(py, &s.to_le_bytes())
 }
 
@@ -54,7 +54,7 @@ fn trace_item<'py>(py: Python<'py>, t: &Trace) -> PyResult<Bound<'py, PyAny>> {
 /// A run's results and its trace when traced.
 type Fresh<'py> = (Bound<'py, PyList>, Option<Bound<'py, PyList>>);
 
-fn check(name: &str, b: &[u8]) -> PyResult<()> {
+pub(crate) fn check(name: &str, b: &[u8]) -> PyResult<()> {
     if b.len() != 0x10000 {
         return Err(PyValueError::new_err(format!("{name} must be 65536 bytes")));
     }

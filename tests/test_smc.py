@@ -10,11 +10,18 @@ from asm import assemble
 
 from cloudchaymber.flow.graph import LEN, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits, from_values
-from cloudchaymber.vsa import resolve
+from cloudchaymber.vsa import resolve, smc as engines
 from cloudchaymber.vsa.resolve import Tables, View, split_table
 from cloudchaymber.vsa.smc import RETURN, Writer, analyze
 
 ORG = 0x0800
+ENGINES = {"native": engines._Native, "reference": engines._Analysis}
+
+
+@pytest.fixture(autouse=True, params=ENGINES)
+def _engine(request, monkeypatch):
+    """Every test holds for the native fixpoint and for its reference."""
+    monkeypatch.setattr(engines, "_ENGINES", (ENGINES[request.param],))
 
 
 def _image(lines, org=ORG, **pokes):
@@ -528,3 +535,84 @@ def test_native_runs_are_the_reference_runs_of_random_paths():
         assert got is not None and got == want
         splits += bool(run[2])
     assert splits > 4
+
+
+def test_unmapped_addresses_are_not_memory():
+    lines = ["LDA #$60", "STA $D000", "LDA $D001", "STA $10", "JSR $D000", "RTS"]
+    mem, _ = _image(lines, _D000=0xEA, _D001=0x60)
+    smc = analyze(mem, [ORG])
+    assert smc.starts[0xD000] == {0x60} and smc.writers[0x0808].values == {0x60}
+    outside = {pc: [(0xD000, 0xE000)] for pc in range(ORG, ORG + 0x10)}
+    smc = analyze(mem, [ORG], unmapped=outside)
+    assert smc.starts[0xD000] == {0xEA} and 0x0802 not in smc.writers
+    assert smc.writers[0x0808].values == set(range(256))
+    mem, _ = _image(["STA $CFFF,X", "LDA $CFFF,X", "STA $10", "RTS"])
+    smc = analyze(mem, {ORG: {"a": {1}, "x": {0, 1}}}, unmapped=outside)
+    assert smc.writers[0x0800].targets == {0xCFFF}
+    assert smc.writers[0x0806].values == set(range(256))
+
+
+COMPUTED = ["store: STA $1000", "LDA $20,X", "STA store+1", "target: LDX #$00", "RTS"]
+
+
+def test_a_store_through_a_computed_operand_writes_where_runs_saw_it():
+    mem, lb = _image(COMPUTED)
+    store, entry = lb["store"], {ORG: {"a": {7}}}
+    smc = analyze(mem, [ORG], executed=None)
+    assert smc.writers[store].targets == {0x1000} and not smc.unresolved_stores
+    loop = COMPUTED[:-1] + ["JMP store"]
+    mem, lb = _image(loop, _0020=0x34, _0021=0x35)
+    free = analyze(mem, entry)
+    assert {0x1034, 0x1035} <= free.writers[store].targets and not free.unresolved_stores
+    smc = analyze(mem, entry, stores={store: {0x1035}})
+    assert smc.unresolved_stores == [store]
+    assert smc.writers[store].targets == {0x1000, 0x1035}
+    smc = analyze(mem, entry, stores={})
+    assert smc.unresolved_stores == [store] and smc.writers[store].targets == {0x1000}
+
+
+@pytest.mark.parametrize("store, at", [("STA ($10),Y", 0x10), ("STA ($0E,X)", 0x10)])
+def test_a_store_through_a_computed_pointer(store, at):
+    mem, _ = _image(["LDA $20,X", f"STA ${at:02X}", "LDX #$02", store, "RTS"], _0011=0x09)
+    entry = {ORG: {"y": {0}, "x": {0, 1}}}
+    mem[0x20:0x22] = 3, 4
+    assert analyze(mem, entry).writers[0x0806].targets == {0x0903, 0x0904}
+    smc = analyze(mem, entry, stores={0x0806: {0x0904}})
+    assert smc.writers[0x0806].targets == {0x0904} and smc.unresolved_stores == [0x0806]
+    smc = analyze(mem, entry, stores={})
+    assert 0x0806 not in smc.writers and smc.unresolved_stores == [0x0806]
+
+
+def test_an_address_outside_the_code_is_a_routine_that_returns():
+    mem, lb = _image(["LDX #$01", "JSR $FFD2", "after: STX $10", "RTS", "other: LDY #$02", "RTS"])
+    code = np.zeros(0x10000, bool)
+    code[[0x0800, 0x0802, lb["after"], 0x0807, lb["other"], 0x080A]] = True
+    smc = analyze(mem, [ORG], code=code)
+    assert set(smc.starts) == set(np.flatnonzero(code).tolist())
+    assert smc.regs[lb["after"]]["x"] == set(range(256))
+    assert smc.regs[lb["after"]]["sp"] == {0xFD} and not smc.unresolved_transfers.keys() - {0x080A}
+
+
+def test_unreached_code_is_entered_at_its_roots():
+    mem, lb = _image(
+        ["RTS", "a: LDX #$05", "b: DEX", "BNE b", "c: JSR sub", "RTS", "sub: INY", "RTS"]
+    )
+    executed = np.zeros(0x10000, bool)
+    executed[[lb["a"], lb["b"], lb["b"] + 1, lb["c"], lb["c"] + 3, lb["sub"], lb["sub"] + 1]] = True
+    smc = analyze(mem, [ORG], executed=executed)
+    assert smc.regs[lb["b"]]["x"] == {1, 2, 3, 4, 5} and smc.regs[lb["sub"]]["x"] == {0}
+
+
+def test_widened_bytes_hold_any_value():
+    mem, _ = _image(["STA $10", "LDX $10", "LDA #$03", "STA $11", "LDY $11", "RTS"])
+    entry = {ORG: {"a": {1, 2}}}
+    assert analyze(mem, entry).regs[0x0804]["x"] == {1, 2}
+    smc = analyze(mem, entry, widen=True)
+    assert smc.regs[0x0804]["x"] == set(range(256)) and smc.regs[0x080A]["y"] == {3}
+    assert smc.writers[0x0800].values == {1, 2}
+
+
+def test_progress_is_shown(capsys):
+    mem, _ = _image(["RTS"])
+    analyze(mem, [ORG], progress=True)
+    assert "smc" in capsys.readouterr().err

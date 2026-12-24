@@ -110,7 +110,7 @@ impl Iterator for Bits {
 
 /// A value set over the word values: [`Set::Small`] when every value is below 256, else
 /// [`Set::One`] for one value, else [`Set::Wide`]; [`Set::norm`] keeps that form.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Set {
     Small(B8),
     One(u16),
@@ -145,12 +145,13 @@ impl Set {
 
     /// A dense set in the canonical form.
     pub fn norm(d: Box<Dense>) -> Set {
-        if d[4..].iter().all(|&w| w == 0) {
+        let Some(k) = d[4..].iter().position(|&w| w != 0).map(|k| k + 4) else {
             return Set::Small([d[0], d[1], d[2], d[3]]);
-        }
-        let n: u32 = d.iter().map(|w| w.count_ones()).sum();
-        if n == 1 {
-            let k = d.iter().position(|&w| w != 0).unwrap();
+        };
+        let one = d[k].is_power_of_two()
+            && d[..4].iter().all(|&w| w == 0)
+            && d[k + 1..].iter().all(|&w| w == 0);
+        if one {
             return Set::One(((k as u32) << 6 | d[k].trailing_zeros()) as u16);
         }
         Set::Wide(d)
@@ -250,7 +251,50 @@ impl Set {
         }
     }
 
+    /// The values of both.
+    pub fn and(&self, o: &Set) -> Set {
+        match (self, o) {
+            (Set::Small(a), _) if o.small().is_none() => match o {
+                Set::Wide(d) => Set::Small(and8(a, &[d[0], d[1], d[2], d[3]])),
+                _ => Set::default(),
+            },
+            (Set::Small(a), Set::Small(b)) => Set::Small(and8(a, b)),
+            (Set::One(v), _) if o.has(*v as u32) => Set::One(*v),
+            (Set::One(_), _) => Set::default(),
+            (_, Set::Wide(b)) => {
+                let mut d = self.to_dense();
+                for (x, y) in d.iter_mut().zip(b.iter()) {
+                    *x &= y;
+                }
+                Set::norm(d)
+            }
+            _ => o.and(self),
+        }
+    }
+
+    /// The values not in `o`.
+    pub fn minus(&self, o: &Set) -> Set {
+        if self == o {
+            return Set::default();
+        }
+        if let Some(v) = self.single() {
+            return if o.has(v) {
+                Set::default()
+            } else {
+                self.clone()
+            };
+        }
+        let (mut d, b) = (self.to_dense(), o.to_dense());
+        for (x, y) in d.iter_mut().zip(b.iter()) {
+            *x &= !y;
+        }
+        Set::norm(d)
+    }
+
     pub fn or(&self, o: &Set) -> Set {
+        if self == o || o.is_empty() {
+            return self.clone();
+        }
         match (self, o) {
             (Set::Small(a), Set::Small(b)) => Set::Small(or8(a, b)),
             _ => {
@@ -364,7 +408,7 @@ pub fn word(lo: &B8, hi: &B8) -> Set {
         }
         let mut d = dense();
         d[(h as usize) * 4..(h as usize) * 4 + 4].copy_from_slice(lo);
-        return Set::norm(d);
+        return Set::Wide(d);
     }
     if empty8(hi) || empty8(lo) {
         return Set::default();
@@ -373,7 +417,7 @@ pub fn word(lo: &B8, hi: &B8) -> Set {
     for h in iter8(hi) {
         d[(h as usize) * 4..(h as usize) * 4 + 4].copy_from_slice(lo);
     }
-    Set::norm(d)
+    Set::Wide(d)
 }
 
 /// A bitwise operation with a constant, over the values of a set.

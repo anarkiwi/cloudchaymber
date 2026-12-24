@@ -9,3 +9,4 @@ repository.workspace = true
 
 [dependencies]
 cloudchaymber-pcode = { path = "../cloudchaymber-pcode" }
+rustc-hash = "2"
