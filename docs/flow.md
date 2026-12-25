@@ -11,7 +11,8 @@ the stored-first bytes of the C generator (`cgen.stored_first`).
 | `flow.lattice` | the lattices: `ByteSet`, `Bits`, `Interval`, `MustSet`, `Tags`, `Flat`, `Why`, `Map`, `Stack`, `Product`, `Links` |
 | `flow.graph` | `Graph` (`of_lift`, `of_facts`, `of_ir`) and `UnionFind` |
 | `flow.solve` | `solve`, its `Result` and `Summaries` |
-| `flow.conditions` | `conditions`: what each conditional branch compares |
+| `flow.conditions` | `Definitions`: what each register and flag holds at each instruction; `conditions`: what each conditional branch compares |
+| `flow.interfaces` | `interfaces`: the registers each routine takes, returns and destroys |
 | `flow.memory` | the memory oracles `CodeOnly` and `Facts`, and `check` |
 
 ## Semantics
@@ -132,7 +133,8 @@ A `Graph` holds nodes in order with their `forms` and successors, its `entries`,
 (`{node: (callees, return node)}`), the returns of each callee (`rets`) and each callee's
 `maydef` registers; `pred`, `rpo` (each entry a root, unreached nodes after), `heads` (loop
 heads), `block(n)`/`blocks` (straight runs) and `reversed()` follow. `Graph.of_lift` reads a
-lift's instruction starts, `Graph.of_facts` the certified runs' executed instructions and edges
+lift's instruction starts, `Graph.of_code` the instructions of an image whose bytes are all
+constant but the `patched` ones, a transfer of no known target leading to None, `Graph.of_facts` the certified runs' executed instructions and edges
 (its `exits` the returns with no edge), `Graph.of_ir` a lifted function's blocks. The facts'
 graph is built once (`extents.Program.graph`) and shared by the reaching definitions and the
 copies; the value flow runs over its `called()` copy, whose calls are the `JSR`s of one
@@ -140,7 +142,7 @@ executed target and whose returns the `RTS`s their bodies reach, wherever every 
 take from such a return reaches a return node of a caller (a routine whose return the runs
 take elsewhere, having pushed another address, keeps its calls as edges), each callee's
 `maydef` the registers its body and its callees' may write (`callee_writes`, an unknown
-opcode any); so a register a routine never writes keeps each caller's values across its
+opcode any; `flow_writes` gives them per node, a backward `Bits` solve); so a register a routine never writes keeps each caller's values across its
 call. The code ranges are the lift's (`Graph.of_lift`).
 
 Over a 64K image without a `Graph`, `graph.successors(m, a)` gives one instruction's static
@@ -245,7 +247,7 @@ postorder), `fifo`, `lifo` (a stack of every change); `orphans` starts every nod
 reached node leads to, again after each fixpoint. The `Result` gives `IN`, `edge(node,
 successor)`, `exit` per callee and `stats`, the steps per node.
 
-The clients (all but the first in deity-informant):
+The clients (the first and last here, the others in deity-informant):
 
 - **Code ranges and value flow** (`ranges`): forward over `of_lift`, or over
   `Code(P.graph.called(), memory.Facts(P))` for the runs, with `RegState`, calls by summaries, branch edges refined (a table load's rows narrow its index),
@@ -259,6 +261,8 @@ The clients (all but the first in deity-informant):
   least instruction, so the whys do not depend on the order.
 - **Stored first** (`cgen.stored_first`): forward `MustSet` over each function's `of_ir`,
   callees by their summaries, recomputed only where a callee's summary changed.
+- **Interfaces** (`interfaces`): backward and forward `Bits` over the instructions, each call an
+  edge to its callees and one to its return, told apart by `refine`.
 
 ## Memory
 
@@ -319,7 +323,7 @@ darc-cyty's `extents.Program` extends it with device-register names and song dat
 
 ## Conditions
 
-`flow.conditions.conditions(mem, starts, entries=(), *, patched=None, jumps=None)` gives
+`flow.conditions.conditions(mem, starts, entries=(), *, patched=None, jumps=None, given=None)` gives
 `{branch: (Condition, ...)}` for the conditional branches among the instructions at `starts` of a
 64K image. A `Condition(setter, left, relation, right)` states that `left relation right` holds
 where the branch is taken, its flag set at `setter`; a branch has one per instruction whose flag
@@ -361,4 +365,75 @@ loop nothing leads to, is one. A call sets the registers its callee may write
 (`graph.callee_writes`) and every flag, so a register the callee leaves keeps the caller's value.
 A callee is any code where it leaves by an unresolved transfer. `patched` are the addresses some
 store writes: a patched immediate is a load of its own byte, a patched branch opcode is left out.
-`jumps` gives the targets of computed transfers, an `RTS` used as one included.
+`jumps` gives the targets of computed transfers, an `RTS` used as one included, in place of the
+operand of a `JSR`, `JMP` or branch it names.
+
+`given` states what registers and flags hold whenever control is at an address, `{address:
+{slot: expression}}`: from the instruction there on, that definition stands in place of whatever
+reached it, and flows, joins and is overwritten as any other. A slot not named keeps what
+reaches it. The expression is the caller's own and is given back as it is. An address outside
+`starts` is ignored.
+
+`conditions` is one use of `Definitions(mem, starts, entries=(), *, patched=None, jumps=None,
+given=None)`, which answers for any instruction:
+
+| Method | What it gives |
+| --- | --- |
+| `reach(pc, slot)` | the definitions of the register or flag `slot` that the instruction at `pc` finds: None the value before the code, an address the instruction there, `("given", address)` one of `given` |
+| `value(pc, slot)` | the expression `slot` holds before the instruction at `pc` |
+| `branch(pc)` | the `Condition`s of the branch at `pc` |
+| `condition(q, flag, want=1)` | the `Condition` where `flag`, as its definition `q` leaves it, is `want`: a compare's, whether or not a branch reads it |
+
+```python
+from cloudchaymber.flow.conditions import Definitions
+
+starts = [0x1000, 0x1003, 0x1005, 0x1007, 0x1009]
+code = Definitions(mem, starts, given={0x1000: {"X": ("load", "abs", 0x7164, None)}})
+code.reach(0x1007, "X")       # [("given", 0x1000)]
+code.value(0x1007, "X")       # ("load", "abs", 0x7164, None)
+code.condition(0x1005, "C")   # where the carry of CMP #5 is set: relation ">="
+```
+
+## Interfaces
+
+`flow.interfaces.interfaces(mem, starts, entries=(), *, jumps=None, known=None)` gives `{entry:
+Interface}` for the routines among the instructions at `starts` of a 64K image: `entries`, every
+callee and every computed target. An `Interface` holds, over `A`, `X` and `Y`:
+
+| Field | What it is |
+| --- | --- |
+| `clobbers` | the registers the routine or one it calls may write |
+| `inputs` | the registers some path reads before writing them, in the routine or one it calls |
+| `outputs` | the registers every path to a return writes and some caller may then read before writing them, or its own caller where it returns first |
+| `direct` | the registers the routine's own instructions write |
+| `callees` | the routines it calls or continues in, ascending |
+| `certain` | whether every transfer it reaches, through its callees, has known targets |
+
+```python
+from cloudchaymber.flow.interfaces import interfaces
+
+mem = bytearray(0x10000)
+mem[0x1000:0x100A] = bytes.fromhex("2007108d001360a90560")  # JSR $1007; STA $1300; RTS; LDA #5; RTS
+interfaces(mem, [0x1000, 0x1003, 0x1006, 0x1007, 0x1009])[0x1007]
+# Interface(clobbers={"A"}, inputs=set(), outputs={"A"}, direct={"A"}, callees=(), certain=True)
+```
+
+A routine ends at a return (`RTS`, `RTI`, `BRK`) and where a jump, a branch or the next
+instruction is another entry: a tail call, a callee that returns for it. Its paths go on through
+that callee, and through a call only as the callee leaves the registers: one a callee writes on
+some paths alone still holds the caller's value on the others, so a read after the call is an
+input too, and no path goes on past a callee that never returns. `clobbers`, `callees` and
+`certain` count the code past every call, whether or not its callee returns.
+
+`jumps` `{transfer: targets}` names the targets of computed and patched transfers, in place of
+their operands, used where every one is in `starts` or `known`. `known` `{address: (reads,
+writes)}` gives the registers of routines outside `starts`, `writes` taken as written on every
+path; they count as the instructions of the routine that calls them. Any other way out of
+`starts` (an indirect jump, a transfer named with no usable targets, a call, jump, branch or run
+to an address outside it) is to unknown code: it may read and write every register, writes none
+for certain, and leaves the routine and its callers not `certain`.
+
+The solves are three: the registers written and unknown code reached (`graph.flow_writes`, as
+`callee_writes`), backward the registers read and those left unwritten on the paths to a return,
+a call composing its callees' effect with that of the code past it, and forward from each call
+to its callees the registers its caller may read after it.

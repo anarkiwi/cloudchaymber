@@ -102,3 +102,14 @@ def assemble(src, org=0x1000):
                 image[pc + 1 : pc + n] = (v & 0xFFFF).to_bytes(2, "little")[: n - 1]
         pc += n
     return image, labels
+
+
+def listing(src, org=0x1000):
+    """``(image, starts, labels)``: ``src`` assembled at ``org`` (:func:`assemble`) and the
+    starts of its instructions up to the label ``end``."""
+    image, labels = assemble(src, org)
+    starts, pc = [], org
+    while pc < labels["end"]:
+        starts.append(pc)
+        pc += isa.length(image[pc])
+    return image, starts, labels

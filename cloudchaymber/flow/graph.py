@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import itertools
 from functools import cached_property
 
 import networkx as nx
@@ -16,11 +17,14 @@ import numpy as np
 from .. import isa
 from ..vsa import EXEC, FALLTHRU, TAKEN
 
+from .lattice import Bits
 from .semantics import of, role
+from .solve import solve
 
 RETURNS = ("rts", "rti")
 
 __all__ = [
+    "ANY",
     "COPY",
     "LEN",
     "STOPS",
@@ -31,16 +35,20 @@ __all__ = [
     "control_dependence",
     "control_operands",
     "copies",
+    "flow_writes",
     "inductions",
     "instruction_bytes",
     "is_jump",
     "operand",
+    "register_bits",
     "return_edges",
     "store_bytes",
     "stored_first",
     "successors",
 ]
 
+#: The bit of :func:`flow_writes` past the registers': code the graph does not hold is reached.
+ANY = 8
 #: Each opcode's length.
 LEN = np.array([isa.length(op) for op in range(256)], np.int64)
 _JAM = frozenset(op for op, (mn, _) in isa.OPCODES.items() if mn == "JAM")
@@ -203,6 +211,27 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         return g, consts
 
     @classmethod
+    def of_code(cls, mem, starts, entries=(), *, patched=(), jumps=None):
+        """The graph of the instructions at ``starts`` of ``mem`` (:meth:`of_lift`), its
+        ``patched`` bytes and the operands of the transfers ``jumps`` names unknown; a transfer
+        of no known target leads to None, which has no forms."""
+        starts = frozenset(starts)
+        jumps = {pc: ts for pc, ts in (jumps or {}).items() if pc in starts}
+        held = {pc + k for pc in jumps for k in range(1, role(mem[pc]).len)}
+        constant = set(range(0x10000)).difference(patched, held)
+        g, _ = cls.of_lift(mem, starts, constant, jumps, {}, [], entries)
+        for pc, [(mn, mode, opd), *_] in g.forms.items():
+            kind = of(mn, mode).ctrl[0]
+            if jumps.get(pc) or kind == "next":
+                continue
+            if pc in jumps or kind == "jmpind" or opd is None and kind in ("br", "jmp", "jsr"):
+                if pc in g.calls:
+                    g.calls[pc] = [None], g.calls[pc][1]
+                else:
+                    g.succ[pc] = [*g.succ[pc], None]
+        return g
+
+    @classmethod
     def of_facts(cls, P):
         """The certified runs' graph of program ``P`` (docs/flow.md, *Programs*): each
         executed instruction in each form its fetches held, over the executed edges, its
@@ -337,37 +366,32 @@ def _returns(g, jumps):
     return dict(rets)
 
 
+def flow_writes(g, own):
+    """``{node: bits}``: the registers (A 1, X 2, Y 4) the nodes each node of ``g`` leads to,
+    calls entered and returned from, may write, itself included; an instruction of unknown
+    opcode any, a node with no forms any and the bit :data:`ANY`, but one ``own`` gives bits."""
+    out = {n: g.out(n) for n in g.nodes}
+    gen = dict(own)
+    for n in {*out, *itertools.chain(*out.values())} - own.keys():
+        fs = g.forms.get(n)
+        regs = {
+            r for mn, mode, _ in fs or () for r in ("AXY" if mn == "?" else of(mn, mode).writes)
+        }
+        gen[n] = register_bits(regs) if fs else ANY | register_bits("AXY")
+    whole = Graph(gen, out, ())
+    return solve(whole, Bits, lambda _, s: [(None, s)], gen, "backward").IN
+
+
+def register_bits(names):
+    """The bits (A 1, X 2, Y 4) of the registers among ``names``."""
+    return sum(1 << i for i, r in enumerate("AXY") if r in names)
+
+
 def callee_writes(g):
     """``{callee: registers}`` of ``g``'s calls: the indexes (A 0, X 1, Y 2) of the registers
-    an instruction its body reaches, or a callee it calls, may write; an instruction of
-    unknown opcode, or a node with no forms, any."""
-    body = {}
-    for f in {f for callees, _ in g.calls.values() for f in callees}:
-        seen, todo, regs, inner = {f}, [f], set(), set()
-        while todo:
-            pc = todo.pop()
-            if pc in g.calls:
-                inner.update(g.calls[pc][0])
-                nxt = [g.calls[pc][1]]
-            else:
-                for mn, mode, _ in g.forms.get(pc) or (("?", None, None),):
-                    w = "AXY" if mn == "?" else of(mn, mode).writes
-                    regs |= {i for i, r in enumerate("AXY") if r in w}
-                nxt = g.succ.get(pc, ())
-            for q in nxt:
-                if q not in seen:
-                    seen.add(q)
-                    todo.append(q)
-        body[f] = (regs, inner)
-    may = {f: set(regs) for f, (regs, _) in body.items()}
-    changed = True
-    while changed:
-        changed = False
-        for f, (_, inner) in body.items():
-            got = may[f].union(*(may.get(c, {0, 1, 2}) for c in inner))
-            if got != may[f]:
-                may[f], changed = got, True
-    return may
+    an instruction its body reaches, or a callee it calls, may write (:func:`flow_writes`)."""
+    may = flow_writes(g, {})
+    return {f: set(Bits.members(may[f] & ~ANY)) for callees, _ in g.calls.values() for f in callees}
 
 
 class UnionFind:

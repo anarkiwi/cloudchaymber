@@ -5,11 +5,11 @@ import random
 
 import numpy as np
 import pytest
-from asm import OPCODE, assemble
+from asm import OPCODE, assemble, listing
 
 from cloudchaymber import isa
 from cloudchaymber.flow import semantics
-from cloudchaymber.flow.conditions import LIMIT, conditions
+from cloudchaymber.flow.conditions import LIMIT, Definitions, conditions
 from cloudchaymber.vm import PcodeMPU
 
 ZERO = ("const", 0)
@@ -18,11 +18,7 @@ SIGN = ("const", 0x80)
 
 def found(src, **kw):
     """``([(left, relation, right)] of the branch at ``branch``, labels)`` of a program."""
-    mem, at = assemble(src)
-    starts, pc = [], 0x1000
-    while pc < at["end"]:
-        starts.append(pc)
-        pc += isa.length(mem[pc])
+    mem, starts, at = listing(src)
     kw = {k: [at[x] for x in v] for k, v in kw.items()}
     got = conditions(mem, starts, **kw)
     return [c[1:] for c in got.get(at["branch"], ())], at
@@ -273,3 +269,102 @@ def _holds(got, mem, regs, seen):
     return {"==": left == right, "!=": left != right, "<": left < right, ">=": left >= right}[
         got.relation
     ]
+
+
+VAR = ("load", "abs", 0x7164, None)
+
+
+def defined(src, given=None, **kw):
+    """``(Definitions, labels)`` of ``src``, ``given`` by label."""
+    mem, starts, at = listing(src)
+    given = {at[name]: held for name, held in (given or {}).items()}
+    return Definitions(mem, starts, given=given, **kw), at
+
+
+def test_definitions_reach_any_instruction():
+    code, at = defined("""
+start: LDX $1234
+       BEQ on
+two:   LDX #1
+on:    STX $1300
+       TXA
+use:   STA $1301
+end:
+""")
+    assert code.reach(at["on"], "X") == [at["start"], at["two"]]
+    either = ("any", ("load", "abs", 0x1234, at["start"]), ("const", 1))
+    assert code.value(at["on"], "X") == code.value(at["use"], "A") == either
+    assert code.reach(at["on"], "Y") == [None] and code.value(at["on"], "Y") == ("in", "Y")
+
+
+def test_a_compare_no_branch_reads_has_its_condition():
+    code, at = defined("LDA $1234\nset: CMP #5\nRTS\nend:")
+    held = ("load", "abs", 0x1234, 0x1000)
+    assert code.condition(at["set"], "C") == (at["set"], held, ">=", ("const", 5))
+    assert code.condition(at["set"], "Z") == (at["set"], held, "==", ("const", 5))
+    assert code.condition(at["set"], "Z", 0) == (at["set"], held, "!=", ("const", 5))
+
+
+@pytest.mark.parametrize(
+    "src",
+    ["start: NOP\nat: CPX #1\nbranch: BEQ end\nend:", "LDX #3\nat: CPX #1\nbranch: BEQ end\nend:"],
+)
+def test_a_given_value_replaces_what_reaches_its_address(src):
+    code, at = defined(src, {"at": {"X": VAR}})
+    for pc in (at["at"], at["branch"]):
+        assert code.reach(pc, "X") == [("given", at["at"])] and code.value(pc, "X") == VAR
+    assert code.reach(at["at"], "A") == [None]
+    assert code.reach(0x1000, "X") == [None]
+    got = conditions(code.mem, code.starts, given={at["at"]: {"X": VAR}})
+    assert got == {at["branch"]: ((at["at"], VAR, "==", ("const", 1)),)}
+
+
+def test_a_given_value_is_overwritten_and_read_by_its_own_instruction():
+    code, at = defined("at: INX\nnext: STX $1300\nend:", {"at": {"X": VAR}})
+    assert code.reach(at["next"], "X") == [at["at"]]
+    assert code.value(at["next"], "X") == ("+", VAR, ("const", 1))
+
+
+def test_a_given_value_in_a_loop_holds_each_time_round():
+    code, at = defined("LDX #3\nat: STX $1300\nDEX\nBNE at\nout: RTS\nend:", {"at": {"X": VAR}})
+    assert code.value(at["at"], "X") == VAR
+    assert code.value(at["out"], "X") == ("-", VAR, ("const", 1))
+
+
+def test_a_given_value_joins_another_definition():
+    src = "BEQ at\ntwo: LDX #1\nJMP on\nat: NOP\non: STX $1300\nend:"
+    code, at = defined(src, {"at": {"X": VAR}})
+    assert code.reach(at["on"], "X") == [at["two"], ("given", at["at"])]
+    assert code.value(at["on"], "X") == ("any", ("const", 1), VAR)
+
+
+@pytest.mark.parametrize("body, held", [("LDA #1", VAR), ("LDX #1", None)])
+def test_a_given_value_outlives_a_call_that_does_not_write_it(body, held):
+    src = f"at: NOP\ncall: JSR sub\non: STX $1300\nRTS\nsub: {body}\nRTS\nend:"
+    code, at = defined(src, {"at": {"X": VAR}})
+    assert code.value(at["on"], "X") == (held or ("call", at["sub"], "X", at["call"]))
+    assert code.value(at["sub"], "X") == ("in", "X")
+
+
+def test_a_given_value_at_a_callee_or_a_flag():
+    src = "LDX #1\nJSR sub\nRTS\nsub: STX $1300\nbranch: BCS end\nend:"
+    held = {"sub": {"X": VAR, "C": ("in", "C")}}
+    code, at = defined(src, held)
+    assert code.value(at["sub"], "X") == VAR
+    assert code.branch(at["branch"]) == ((("given", at["sub"]), ("in", "C"), "!=", ZERO),)
+
+
+def test_named_targets_of_a_jump_replace_its_operand():
+    src = "LDX #1\ngo: JMP end\non: STX $1300\nend:"
+    code, at = defined(src)
+    assert code.value(at["on"], "X") == ("in", "X")
+    code = Definitions(code.mem, code.starts, jumps={at["go"]: [at["on"]]})
+    assert code.value(at["on"], "X") == ("const", 1)
+
+
+def test_a_callee_left_by_a_patched_branch_may_write_any_register():
+    src = "LDX #1\ncall: JSR sub\non: STX $1300\nRTS\nsub: BEQ out\nout: RTS\nend:"
+    code, at = defined(src)
+    assert code.value(at["on"], "X") == ("const", 1)
+    code = Definitions(code.mem, code.starts, patched=[at["sub"] + 1])
+    assert code.value(at["on"], "X") == ("call", at["sub"], "X", at["call"])
