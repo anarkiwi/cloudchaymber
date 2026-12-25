@@ -33,7 +33,7 @@ from . import (
     writes,
 )
 
-__all__ = ["RETURN", "VECTORS", "Writer", "Cell", "SmcMap", "analyze"]
+__all__ = ["RETURN", "VECTORS", "Writer", "Cell", "SmcMap", "Patch", "analyze", "patches"]
 
 #: The return address an entry's frame holds: the target of an exit's edge.
 RETURN = 0x0000
@@ -90,6 +90,19 @@ class SmcMap(NamedTuple):
     handlers: dict
     chain: set
     hazards: list
+
+
+class Patch(NamedTuple):
+    """The byte ``offset`` of the instruction at ``pc``, a ``kind`` of :class:`Cell` ``classes``,
+    that each of ``stores`` names alone: the ``values`` they put there, but for those that may
+    store anything, and whether that is all of them (``complete``)."""
+
+    pc: int
+    offset: int
+    kind: str
+    stores: tuple
+    values: frozenset
+    complete: bool
 
 
 class _Tables(NamedTuple):
@@ -835,3 +848,19 @@ def _fixpoint(an, image, entries, edges, interrupts, seeds, progress):
             for a in _roots(image, missing):
                 an.seed(a)
             run(pbar)
+
+
+def patches(smc, mem, starts):
+    """The :class:`Patch` es of the instructions of ``mem`` at ``starts``, by address, that
+    ``smc`` (:func:`analyze`) found."""
+    out = []
+    for pc in sorted(starts):
+        op = int(mem[pc])
+        for k in range(_LEN[op]):
+            cell = smc.cells.get(pc + k)
+            stores = sorted(q for q, exact in cell.writers.items() if exact) if cell else ()
+            if stores:
+                known = [v for q in stores if len(v := smc.writers[q].values) < 0x100]
+                values, complete = frozenset().union(*known), len(known) == len(stores)
+                out.append(Patch(pc, k, _class(op, k), tuple(stores), values, complete))
+    return out

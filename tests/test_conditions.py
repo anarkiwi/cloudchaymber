@@ -9,7 +9,7 @@ from asm import OPCODE, assemble, listing
 
 from cloudchaymber import isa
 from cloudchaymber.flow import semantics
-from cloudchaymber.flow.conditions import LIMIT, Definitions, conditions
+from cloudchaymber.flow.conditions import LIMIT, Condition, Definitions, Switch, conditions, fold
 from cloudchaymber.vm import PcodeMPU
 
 ZERO = ("const", 0)
@@ -368,3 +368,133 @@ def test_a_callee_left_by_a_patched_branch_may_write_any_register():
     assert code.value(at["on"], "X") == ("const", 1)
     code = Definitions(code.mem, code.starts, patched=[at["sub"] + 1])
     assert code.value(at["on"], "X") == ("call", at["sub"], "X", at["call"])
+
+
+LOAD = ("load", "abs", 0x7164, 0x1000)
+
+
+@pytest.mark.parametrize(
+    "steps, want",
+    [
+        ("++", ("+", LOAD, ("const", 2))),
+        ("+--", ("-", LOAD, ("const", 1))),
+        ("+-", LOAD),
+        ("+" * 0xFF, ("-", LOAD, ("const", 1))),
+    ],
+)
+def test_folding_sums_steps(steps, want):
+    expr = LOAD
+    for sign in steps:
+        expr = (sign, expr, ("const", 1))
+    assert fold(expr) == want
+    assert fold(("&", expr, ("const", 0xFF))) == want
+    assert fold(("==", ("any", expr, want), ZERO)) == ("==", want, ZERO)
+
+
+def test_folding_leaves_the_rest():
+    for expr in (("+", LOAD, LOAD), ("&", LOAD, ("const", 1)), ("any", LOAD, ZERO)):
+        assert fold(expr) == expr
+
+
+@pytest.mark.parametrize(
+    "relation, holds", [("==", False), ("!=", True), ("<", True), (">=", False)]
+)
+def test_a_condition_on_constants_holds_or_not(relation, holds):
+    masked = ("&", ("const", 1), ("const", 0xFF))
+    test = Condition(None, masked, relation, ("const", 2))
+    assert test.holds() is None and test.folded().holds() is holds
+    assert Condition(None, LOAD, relation, ZERO).holds() is None
+
+
+@pytest.mark.parametrize(
+    "src, want",
+    [
+        ("LDA $1234\nat: CMP #2\nend:", {("at", 2, 0x1234, "at", 0xFF)}),
+        ("LDA $12\nAND #15\nTAX\nat: CPX #2\nend:", {("at", 2, 0x12, "at", 15)}),
+        (
+            "LDA $1234\nBNE at\nLDA $1235\nat: CMP #2\nend:",
+            {("at", 2, 0x1234, "at", 0xFF), ("at", 2, 0x1235, "at", 0xFF)},
+        ),
+        ("LDA $1234\nBNE at\nLDA #1\nat: CMP #2\nend:", set()),
+        ("LDA $1234,X\nat: CMP #2\nend:", set()),
+        ("LDA $1234\nASL A\nat: CMP #2\nend:", set()),
+        (
+            "a: LDX #0\nLDA $1235\nBEQ on\nb: LDX #2\non: TXA\nTAY\nat: STY $1234\nend:",
+            {("a", 0, 0x1234, "at", 0xFF), ("b", 2, 0x1234, "at", 0xFF)},
+        ),
+        ("LDX #3\nat: STX $1234,Y\nend:".replace("STX", "STA"), set()),
+        ("a: LDX #3\non: TXA\nTAX\nat: STX $12\nBNE on\nend:", {("a", 3, 0x12, "at", 0xFF)}),
+    ],
+)
+def test_constants_that_meet_a_variable(src, want):
+    code, at = defined(src)
+    names = {pc: name for name, pc in at.items()}
+    got = [(names[c.pc], c.value, c.variable, names[c.site], c.mask) for c in code.constants()]
+    assert set(got) == want and len(got) == len(want)
+
+
+@pytest.mark.parametrize("cell, left", [("load", {"cmp"}), ("cmp", {"sta"}), ("sta", {"cmp"})])
+def test_a_patched_operand_meets_nothing(cell, left):
+    src = "LDX $1234\ncmp: CPX #2\nload: LDA #3\nsta: STA $1235\nend:"
+    _, _, at = listing(src)
+    code, _ = defined(src, patched=[at[cell] + 1])
+    assert {c.site for c in code.constants()} == {at[name] for name in left}
+
+
+def test_a_switch():
+    src = """
+LDA $1234
+one: CMP #1
+a: BEQ $1040
+LDA $1234
+CMP #2
+b: BEQ $1041
+CMP #3
+c: BEQ $1042
+end:"""
+    code, at = defined(src)
+    cases = tuple((k, at[n], 0x103F + k) for k, n in enumerate("abc", 1))
+    assert code.switches() == {at["one"]: Switch(0x1234, cases, at["end"])}
+
+
+def test_a_switch_whose_tests_jump_on():
+    src = """
+LDX $1234
+one: CPX #1
+a: BNE two
+LDA #7
+JMP end
+two: CPX #0
+b: BNE end
+LDA #8
+end:"""
+    code, at = defined(src)
+    got = code.switches()[at["one"]]
+    assert got.variable == 0x1234 and got.default == at["end"]
+    assert got.cases == ((1, at["a"], at["a"] + 2), (0, at["b"], at["b"] + 2))
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "CMP #2\nBNE $1040",
+        "BNE end\nCMP #2\nBEQ $1040",
+        "CMP #1\nBEQ $1040",
+        "CMP #2\nBCS $1040",
+        "CMP $1236\nBEQ $1040",
+        "LDA $1235\nCMP #2\nBEQ $1040",
+        "RTS\nLDA $1234\nCMP #2\nBEQ $1040",
+        "JMP ($1300)\nLDA $1234\nCMP #2\nBEQ $1040",
+    ],
+)
+def test_no_switch(second):
+    """Another test, a repeated value, another variable or no way from one to the next."""
+    code, _ = defined(f"LDA $1234\nCMP #1\nBEQ $1040\n{second}\nend:")
+    assert not code.switches()
+
+
+def test_a_switch_has_no_patched_branch():
+    src = "LDA $1234\nCMP #1\na: BEQ $1040\nCMP #2\nBEQ $1040\nend:"
+    code, at = defined(src)
+    assert code.switches()
+    assert not defined(src, patched=[at["a"] + 1])[0].switches()

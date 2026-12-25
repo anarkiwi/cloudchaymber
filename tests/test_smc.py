@@ -12,7 +12,7 @@ from cloudchaymber.flow.graph import LEN, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits, from_values
 from cloudchaymber.vsa import resolve, smc as engines
 from cloudchaymber.vsa.resolve import Tables, View, split_table
-from cloudchaymber.vsa.smc import RETURN, Writer, analyze
+from cloudchaymber.vsa.smc import RETURN, Patch, Writer, analyze, patches
 
 ORG = 0x0800
 ENGINES = {"native": engines._Native, "reference": engines._Analysis}
@@ -616,3 +616,48 @@ def test_progress_is_shown(capsys):
     mem, _ = _image(["RTS"])
     analyze(mem, [ORG], progress=True)
     assert "smc" in capsys.readouterr().err
+
+
+def test_patches_of_each_kind_of_byte():
+    mem, at = _image(
+        [
+            "LDA #$EA",
+            "s1: STA op",
+            "LDA #$0A",
+            "s2: STA op",
+            "s3: STX op",
+            "s4: STA far+1",
+            "s5: STX far+1",
+            "s6: STA call+2",
+            "s7: STX load+2",
+            "s8: STX imm+1",
+            "STA op,X",
+            "op: ASL A",
+            "far: BNE op",
+            "call: JSR $0900",
+            "load: LDA $0900",
+            "imm: LDA #0",
+            "RTS",
+        ]
+    )
+    mem[0x0900] = 0x60
+    code = np.zeros(0x10000, bool)
+    starts, pc = [], ORG
+    while mem[pc] != 0x60:
+        starts.append(pc)
+        pc += int(LEN[mem[pc]])
+    code[starts] = True
+    found = analyze(mem, [ORG], code=code, stores={}, widen=True)
+    want = [
+        ("op", 0, "var", ("s1", "s2", "s3"), {0xEA, 0x0A}, False),
+        ("far", 1, "ctrl", ("s4", "s5"), {0x0A}, False),
+        ("call", 2, "ctrl", ("s6",), {0x0A}, True),
+        ("load", 2, "addr", ("s7",), set(), False),
+        ("imm", 1, "imm", ("s8",), set(), False),
+    ]
+    want = [
+        Patch(at[host], k, kind, tuple(at[s] for s in stores), values, complete)
+        for host, k, kind, stores, values, complete in want
+    ]
+    assert patches(found, mem, starts) == want
+    assert patches(found, mem, [at["call"]]) == want[2:3]
