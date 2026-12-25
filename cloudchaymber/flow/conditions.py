@@ -1,19 +1,32 @@
 """What a register or flag holds at each instruction, read off the P-Code of the definitions
-reaching it, and what each conditional branch compares (docs/flow.md, *Conditions*)."""
+reaching it, what each conditional branch compares and which constants meet which variable
+(docs/flow.md, *Conditions*)."""
 
 from __future__ import annotations
 
+import operator
 from functools import cached_property
 from typing import NamedTuple
 
 import networkx as nx
 
+from ..isa import s8
 from . import semantics
 from .graph import Graph, callee_writes
 from .lattice import Bits, Product, Stack
 from .solve import solve
 
-__all__ = ["LIMIT", "SLOTS", "Condition", "Definitions", "conditions"]
+__all__ = [
+    "LIMIT",
+    "SLOTS",
+    "Condition",
+    "Constant",
+    "Definitions",
+    "Switch",
+    "conditions",
+    "fold",
+    "variable",
+]
 
 #: The registers and flags followed.
 SLOTS = ("A", "X", "Y", "C", "Z", "N", "V")
@@ -35,6 +48,9 @@ _SYMBOL = {
     "INT_LESSEQUAL": "<=",
 }
 _NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">=": "<"}
+_HOLDS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, ">=": operator.ge}
+_STEPS = {"+": 1, "-": -1}
+_FIXED = ("abs", "zp")
 _ZERO = ("const", 0)
 _BYTE = ("c", 0xFF)
 
@@ -48,6 +64,66 @@ class Condition(NamedTuple):
     left: tuple
     relation: str
     right: tuple
+
+    def folded(self):
+        """The condition with its sides :func:`fold` ed."""
+        return self._replace(left=fold(self.left), right=fold(self.right))
+
+    def holds(self):
+        """Whether it always (True) or never (False) holds, None where a side is no constant."""
+        if self.left[0] == self.right[0] == "const":
+            return _HOLDS[self.relation](self.left[1], self.right[1])
+        return None
+
+
+class Constant(NamedTuple):
+    """The immediate ``value`` of the instruction at ``pc`` meets the variable at address
+    ``variable``: the instruction at ``site`` stores it there, or compares it with the bits
+    ``mask`` of what was loaded from there."""
+
+    pc: int
+    value: int
+    variable: int
+    site: int
+    mask: int = 0xFF
+
+
+class Switch(NamedTuple):
+    """Consecutive branches that compare ``variable`` with a constant each: ``cases``
+    ``((value, branch, target), ...)``, ``default`` where control is after the last."""
+
+    variable: int
+    cases: tuple
+    default: int
+
+
+def fold(expr):
+    """``expr`` with runs of constant steps summed, to the nearest side of zero, neutral masks
+    dropped and equal alternatives made one."""
+    kind, *args = (fold(x) if isinstance(x, tuple) else x for x in expr)
+    if kind in _STEPS and args[1][0] == "const":
+        base, step = args[0], _STEPS[kind] * args[1][1]
+        if base[0] in _STEPS and base[2][0] == "const":
+            base, step = base[1], step + _STEPS[base[0]] * base[2][1]
+        step = (step + 0x80) % 0x100 - 0x80
+        return ("+" if step > 0 else "-", base, ("const", abs(step))) if step else base
+    if kind == "&" and args[1] == ("const", 0xFF) or kind == "any" and len(set(args)) == 1:
+        return args[0]
+    return (kind, *args)
+
+
+def variable(expr):
+    """The address of the one variable whose value ``expr`` is, else None."""
+    return expr[2] if expr[0] == "load" and expr[1] in _FIXED else None
+
+
+def _variables(expr, mask=0xFF):
+    """``{(variable, mask)}`` of each value ``expr`` may be, the variable None where it is none."""
+    if expr[0] == "&" and expr[2][0] == "const":
+        return _variables(expr[1], mask & expr[2][1])
+    if expr[0] == "any":
+        return set().union(*(_variables(x, mask) for x in expr[1:]))
+    return {(variable(expr), mask)}
 
 
 def conditions(mem, starts, entries=(), *, patched=None, jumps=None, given=None):
@@ -281,3 +357,77 @@ class Definitions:
         else:
             left, relation, right = (kind, *of), "!=", _ZERO
         return Condition(q, left, relation if want else _NEGATED[relation], right)
+
+    def constants(self):
+        """The :class:`Constant` s of the code, by site: the immediates compared with a value
+        that is a variable's whichever way control came, and those a store to one address may
+        put there, also through register moves. A patched operand is no constant."""
+        for pc in self.starts:
+            role, met = self.role(pc), ()
+            if role.compares and role.mode == "imm" and pc + 1 not in self.patched:
+                met = {(pc, *of) for of in _variables(self.value(pc, role.arg))}
+            elif role.stored:
+                at = variable(self._data(pc)[0])
+                met = {(q, at, 0xFF) for q in self._immediates(pc, role.stored)}
+            if None not in {at for _, at, _ in met}:
+                yield from (
+                    Constant(q, self.mem[q + 1], at, pc, mask) for q, at, mask in sorted(met)
+                )
+
+    def _immediates(self, pc, slot):
+        """The immediate loads whose value ``slot`` may hold before ``pc``, through moves."""
+        seen, todo = set(), {(pc, slot)}
+        while todo:
+            seen |= todo
+            found = [(q, self.role(q)) for at in todo for q in self.reach(*at)]
+            todo = {(q, role.arg[0]) for q, role in found if role.value == "move"} - seen
+            for q, role in found:
+                if role.value == "load" and role.mode == "imm" and q + 1 not in self.patched:
+                    yield q
+
+    def switches(self):
+        """``{first comparison: Switch}`` of the runs of at least two branches that compare one
+        variable with different constants, all for equality or all not, each the next branch by
+        address and the first that control meets where the last found no match."""
+        runs = [[]]
+        for pc in (pc for pc in self.starts if self.role(pc).ctrl[0] == "br"):
+            case, last = self._case(pc), runs[-1]
+            if last and not (
+                case
+                and case[:2] == last[0][:2]
+                and case[2] not in {of[2] for of in last}
+                and self._meets(last[-1][5]) == pc
+            ):
+                runs.append([])
+            if case:
+                runs[-1].append(case)
+        return {
+            run[0][6]: Switch(run[0][0], tuple(of[2:5] for of in run), run[-1][5])
+            for run in runs
+            if len(run) > 1
+        }
+
+    def _case(self, pc):
+        """``(variable, relation, value, pc, target, default, setter)`` of a branch that compares a
+        variable with a constant for equality or not: control is at ``target`` where they are
+        equal; else None."""
+        of = self.branch(pc)
+        if len(of) != 1 or pc + 1 in self.patched:
+            return None
+        setter, left, relation, right = of[0].folded()
+        at = variable(left)
+        if at is None or right[0] != "const" or relation not in ("==", "!="):
+            return None
+        ways = pc + 2 + s8(self.mem[pc + 1]), pc + 2
+        return at, relation, right[1], pc, *(ways if relation == "==" else ways[::-1]), setter
+
+    def _meets(self, pc):
+        """The first branch control at ``pc`` meets, None where its way there is not one."""
+        seen = set()
+        while pc not in seen and self.role(pc).ctrl[0] != "br":
+            seen.add(pc)
+            to = [self.lift.calls[pc][1]] if pc in self.lift.calls else self.lift.succ.get(pc, ())
+            if len(to) != 1:
+                return None
+            (pc,) = to
+        return None if pc in seen else pc

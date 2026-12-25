@@ -383,6 +383,8 @@ given=None)`, which answers for any instruction:
 | `value(pc, slot)` | the expression `slot` holds before the instruction at `pc` |
 | `branch(pc)` | the `Condition`s of the branch at `pc` |
 | `condition(q, flag, want=1)` | the `Condition` where `flag`, as its definition `q` leaves it, is `want`: a compare's, whether or not a branch reads it |
+| `constants()` | the `Constant(pc, value, variable, site, mask)`s: the immediate `value` at `pc` is stored in the byte at `variable` by the instruction at `site`, through any register moves, or compared there (`site == pc`) with the bits `mask` of it |
+| `switches()` | `{first comparison: Switch(variable, cases, default)}`, `cases` `((value, branch, target), ...)`: consecutive branches that compare one variable with different constants, each reached where the last found no match |
 
 ```python
 from cloudchaymber.flow.conditions import Definitions
@@ -393,6 +395,13 @@ code.reach(0x1007, "X")       # [("given", 0x1000)]
 code.value(0x1007, "X")       # ("load", "abs", 0x7164, None)
 code.condition(0x1005, "C")   # where the carry of CMP #5 is set: relation ">="
 ```
+
+A variable is a byte at a fixed address no store patches. A compare meets one only if every value
+that may reach it is a variable's, a store every immediate that may reach it.
+
+`fold(expr)` sums runs of constant steps, drops `& $FF` and makes equal alternatives one;
+`Condition.folded()` folds both sides and `Condition.holds()` is then True or False where both are
+constants, else None. `variable(expr)` is the address of the variable an expression is, or None.
 
 ## Interfaces
 

@@ -86,6 +86,12 @@ target and the store is resolved), `values` = `VS`, `classes` (`var` opcode, `ct
 to. `values` is exact unless `data_dependent` (a writer stores a computed value), where it is a
 sound superset.
 
+**Patched instructions.** `patches(smc, mem, starts)` lists, for a finished decode, each byte of an
+instruction that some store names alone (`exact`): `Patch(pc, offset, kind, stores, values,
+complete)`, `kind` the class above of that byte (`var`: the instruction's type changes), `values`
+what `stores` put there. A store that may put anything there adds no values and leaves the patch
+not `complete`.
+
 ## Interrupts
 
 `analyze(..., vectors=VECTORS)` treats the vector bytes (default the 6502's IRQ/BRK `$FFFE`
