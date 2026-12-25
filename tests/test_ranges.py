@@ -167,7 +167,7 @@ two:    LDY #3
         STA $D400
         RTS
 cnt:    .byte 0
-lo:     .byte one,two
+lo:     .byte <one,<two
 tab:    .byte 0
 """,
     "indy": """

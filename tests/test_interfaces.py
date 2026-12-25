@@ -39,7 +39,7 @@ def found(src, entries=("main",), jumps=None, **kw):
         ("LDX #3\nloop: DEX\nBNE loop\nRTS", "X", ""),
         ("STA $1300\nLDA #1\nJMP main", "A", "A"),
         ("LDX #1\nBRK\nend:", "X", ""),
-        (".byte 2\nend:", "", ""),
+        ("JAM\nend:", "", ""),
     ],
 )
 def test_one_routine(body, clobbers, inputs):
