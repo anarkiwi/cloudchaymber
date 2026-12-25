@@ -1115,13 +1115,15 @@ def _raising(until):
     return call
 
 
-def _native_solved(code, orphans, stop, rounds=None, changed=None):
-    """:func:`solved` by the native analysis (``_native.ranges``); NotImplementedError where it
-    does not take ``code``."""
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _native_solved(code, orphans, stop, rounds=None, changed=None, only=None):
+    """``(result, rounds)``: :func:`solved` by the native analysis (``_native.ranges``), going on
+    from ``rounds`` where given, and the one to go on from after it; NotImplementedError where
+    it does not take ``code``."""
     from . import _native  # pylint: disable=import-outside-toplevel
 
     g = code.graph
-    IN, exit_, steps = _native.ranges.solve(
+    IN, exit_, steps, after = _native.ranges.solve(
         code,
         _native_role,
         callers(g),
@@ -1130,8 +1132,9 @@ def _native_solved(code, orphans, stop, rounds=None, changed=None):
         None if stop is None else (frozenset(stop[0]), _raising(stop[1])),
         rounds,
         changed,
+        only,
     )
-    return Result(
+    got = Result(
         IN,
         exit_,
         Counter(dict(steps)),
@@ -1139,6 +1142,7 @@ def _native_solved(code, orphans, stop, rounds=None, changed=None):
         _lazy(_refine, code),
         RegState.join,
     )
+    return got, after
 
 
 def _affected(graph, changed):
@@ -1165,44 +1169,62 @@ def _affected(graph, changed):
 
 
 class _Rounds:
-    """Range solutions on one graph with growing memory bounds and no orphan seeds."""
+    """A range solution, of no code yet or of one without orphan seeds, that solutions of its
+    graph with grown memory bounds go on from; none changes it."""
 
-    def __init__(self):
+    def __init__(self, native=None, previous=None):
         from . import _native  # pylint: disable=import-outside-toplevel
 
-        self.native = _native.ranges.Rounds()
-        self.previous = None
+        python = native is None and previous is not None
+        self.native = None if python else native or _native.ranges.Rounds()
+        self.previous = previous
 
-    def solve(self, code, changed):
-        """Revisit loads affected by the added values and propagate their effects."""
+    def solve(self, code, changed, only=None):
+        """``(result, rounds)``: the solution of ``code``, revisiting the loads ``changed``
+        affected by the added values and propagating their effects, and the rounds after it;
+        the states those of :func:`solved`'s ``only``."""
         seeds, invalid, exits = _affected(code.graph, changed)
         if self.native is not None:
             try:
-                return _native_solved(code, False, None, self.native, (seeds, invalid, exits))
+                got, after = _native_solved(
+                    code, False, None, self.native, (seeds, invalid, exits), only
+                )
+                return got, _Rounds(after)
             except NotImplementedError:
-                self.native = None
-        if self.previous is not None:
-            self.previous = Result(
-                {n: s for n, s in self.previous.IN.items() if n not in invalid},
-                {f: s for f, s in self.previous.exit.items() if f not in exits},
+                pass
+        previous = self.previous
+        if previous is not None:
+            previous = Result(
+                {n: s for n, s in previous.IN.items() if n not in invalid},
+                {f: s for f, s in previous.exit.items() if f not in exits},
             )
-        self.previous = _python_solved(code, False, None, self.previous, seeds)
-        return self.previous
+        got = _python_solved(code, False, None, previous, seeds)
+        return _limited(got, only), _Rounds(previous=got)
 
 
-def solved(code, orphans=True, stop=None, native=True):
+def _limited(got, only):
+    """:class:`Result` ``got`` with the states of the nodes ``only`` alone, no exits; ``got`` where
+    None."""
+    if only is None:
+        return got
+    IN = {n: s for n, s in got.IN.items() if n in only}
+    return Result(IN, {}, got.stats, got.transfer, got.refine, got.join)
+
+
+def solved(code, orphans=True, stop=None, native=True, only=None):
     """The fixpoint (:class:`.flow.solve.Result`) of the analysis over ``code``; ``orphans``
     whether an instruction no modelled edge reaches starts knowing nothing; ``stop`` ends it
     early (:func:`.flow.solve.solve`); ``native`` by ``_native.ranges`` where it takes the code,
-    else by the Python transfers here, the results equal."""
+    else by the Python transfers here, the results equal; ``only`` the nodes whose states it
+    gives, without exits (None: all, with them)."""
     if native:
         try:
-            return _native_solved(code, orphans, stop)
+            return _native_solved(code, orphans, stop, only=only)[0]
         except NotImplementedError:
             pass
         except _Raised as e:
             raise e.__cause__
-    return _python_solved(code, orphans, stop)
+    return _limited(_python_solved(code, orphans, stop), only)
 
 
 def _python_solved(code, orphans, stop, previous=None, changed=()):
@@ -1220,12 +1242,13 @@ def _python_solved(code, orphans, stop, previous=None, changed=()):
     )
 
 
-def analyse(code, orphans=True, stop=None, native=True):
+def analyse(code, orphans=True, stop=None, native=True, only=None):
     """``{pc: State}``: what holds before each instruction of :class:`Code` ``code`` on every
     path from its entries; an instruction no modelled edge reaches knows nothing (absent where
     not ``orphans``), one whose edges no value takes is absent. ``stop`` ends it early, the
-    states partial (:func:`.flow.solve.solve`): each state's flags only grow as it solves."""
-    return solved(code, orphans, stop, native).IN
+    states partial (:func:`.flow.solve.solve`): each state's flags only grow as it solves.
+    ``only`` the instructions given (None: all)."""
+    return solved(code, orphans, stop, native, only).IN
 
 
 def index_ranges(code, IN=None):

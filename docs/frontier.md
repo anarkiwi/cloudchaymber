@@ -37,7 +37,7 @@ a `JMP` or `JSR`, or one taken either way, is never unreachable, its operand bei
 ## Unreachable sides
 
 `unreachable(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), held=None, fixed=(), reads=None, only=None, targets=None)` gives `{(branch, target): why}` for
+states=(), held=None, fixed=(), reads=None, only=None, targets=None, kept=None)` gives `{(branch, target): why}` for
 the frontier sides (those of `only` where given) that no path from `entries` takes: before the branch, the flag the side needs holds
 only the other value. `why` names the flag and its value. A side whose flag the proof leaves
 open is not proven either way.
@@ -105,7 +105,7 @@ runs never store changed, is outside it.
 ## Stored bits
 
 `stored_bits(image, executed, edges, entries, *, stored=(), volatile=(), fetches=None,
-states=(), fixed, reads=None, writes=None, start=None)` gives `{address: ByteSet}` for each byte of
+states=(), fixed, reads=None, writes=None, start=None, kept=None)` gives `{address: ByteSet}` for each byte of
 `stored` outside the stack page and the `volatile` ranges: the value it holds in the image
 where every start state holds it too (else any value, since init varies it), and those each
 store may leave in it. It is `unreachable`'s `held`; its other
@@ -132,6 +132,20 @@ arguments are `unreachable`'s, `fixed` required here.
 
 Never-stored bytes have no entry: `unreachable` holds the code's that do not vary to their
 image values, those of `fixed` to their start values and the others to any value.
+
+## Kept solutions
+
+A caller proving one program again and again, with more code or other bounds each time, gives
+each call of `unreachable` and `stored_bits` one `kept.Kept()` as `kept`. It holds, by exactly
+what each depends on:
+
+- the graph, by the image, the starts, the bytes that do not vary, the computed transfers, the
+  fetched opcodes and the entries;
+- the solutions of `stored_bits`, by their graph, memory (volatile ranges, held bytes and
+  operand values) and the solutions they went on from;
+- whether a flag may hold a value before a branch, by the graph and the memory.
+
+The answers are the same with one, none or one shared by any calls. It grows until dropped.
 
 ## Needed bits
 

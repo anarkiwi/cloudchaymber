@@ -11,6 +11,7 @@ use std::rc::Rc;
 /// A fixpoint: per node id its state, the nodes in the order first reached, per callee its
 /// exit state and the callees in the order first left, and per node its steps in the order
 /// first stepped.
+#[derive(Clone)]
 pub struct Solution {
     pub inn: Vec<Option<State>>,
     pub reached: Vec<u32>,
