@@ -12,6 +12,7 @@ pub type Why = u32;
 pub const EMPTY: Why = 0;
 
 /// The reasons and sets of them of one analysis.
+#[derive(Clone)]
 pub struct Reasons {
     texts: Vec<Rc<str>>,
     text_ids: FxHashMap<Rc<str>, Reason>,

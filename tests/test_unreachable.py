@@ -7,7 +7,7 @@ import pytest
 from asm import assemble
 
 from cloudchaymber import frontier as F
-from cloudchaymber import ranges
+from cloudchaymber import kept, ranges
 from cloudchaymber.flow import graph as F_graph
 from cloudchaymber.flow.graph import store_bytes, successors
 from cloudchaymber.vsa import FALLTHRU, TAKEN, TOP8, bits
@@ -74,27 +74,27 @@ b2:     BCC done
         INC $03
 done:   JMP loop
 """
-    steps = []
-    analyse = F.analyse
+    steps, real = [], F._refuted  # pylint: disable=protected-access
 
-    def counted(code, orphans=True, stop=None):
-        got = ranges.solved(code, orphans, stop)
+    def counted(code, stop, only):
+        got = ranges.solved(code, stop=stop, only=only)
         steps.append(sum(got.stats.values()))
         return got.IN
 
-    monkeypatch.setattr(F, "analyse", counted)
+    monkeypatch.setattr(kept, "analyse", counted)
     got, _ = _static(src)
     assert not got
-    monkeypatch.setattr(F, "_refuted", lambda asked: (frozenset(), lambda n, s: False))
+    monkeypatch.setattr(F, "_refuted", lambda asked: (real(asked)[0], lambda n, s: False))
     whole, _ = _static(src)
     assert whole == got and steps[0] < steps[1]
-    monkeypatch.setattr(F, "analyse", analyse)
 
 
 def test_refuted_watches_each_branch_until_its_sides_values_are_possible():
     """``_refuted`` watches the branches of the sides asked; each state joined there clears
     the sides whose flag value it allows, and the condition holds once none is left."""
-    asked = {(0x10, 0x20): ("Z", 1), (0x10, 0x12): ("Z", 0), (0x30, 0x40): ("C", 0)}
+    z = F._FLAGS.index("Z")  # pylint: disable=protected-access
+    c = F._FLAGS.index("C")  # pylint: disable=protected-access
+    asked = [(0x10, z, 1), (0x10, z, 0), (0x30, c, 0)]
     nodes, until = F._refuted(asked)  # pylint: disable=protected-access
 
     class S:  # pylint: disable=too-few-public-methods
@@ -102,8 +102,6 @@ def test_refuted_watches_each_branch_until_its_sides_values_are_possible():
             self.flags = flags
 
     assert nodes == {0x10, 0x30}
-    z = F._FLAGS.index("Z")  # pylint: disable=protected-access
-    c = F._FLAGS.index("C")  # pylint: disable=protected-access
     one = [0, 0, 0, 0]
     one[z] = 0b10
     assert not until(0x10, S(tuple(one)))

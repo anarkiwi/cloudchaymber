@@ -19,11 +19,12 @@ from .flow import lattice as L
 from .flow.lattice import ByteSet
 from .flow import memory as oracles
 from .flow import semantics as S
-from .flow.graph import Graph, callee_writes, store_bytes
+from .flow.graph import store_bytes
 from .flow.memory import INDEXED
 from .flow.semantics import of
 from .isa import OPCODES, length, s8
-from .ranges import Code, _Rounds, _operand, _Op, _registers, analyse
+from .kept import Kept
+from .ranges import Code, _operand, _Op, _registers
 
 __all__ = [
     "Frontier",
@@ -161,6 +162,7 @@ def _structure(
     fetches,
     states,
     *,
+    kept,
     per_side=True,
     only=None,
     targets=None,
@@ -171,7 +173,8 @@ def _structure(
     :class:`.flow.graph.Graph` over the starts from ``entries`` with those bytes varying.
     Without ``per_side``, one group whose bytes vary for every side. With ``only`` (a set of
     ``(branch, target)``), the groups hold only those sides, their bytes still varying for
-    every side's unrun stores. ``targets`` are :func:`frontier`'s."""
+    every side's unrun stores. ``targets`` are :func:`frontier`'s, ``kept`` a :class:`.kept.Kept`.
+    """
     sides = frontier(image, executed, edges, fetches, targets)
     starts = set(executed).union(*(f.unrun for f in sides)) if sides else set(executed)
     code = {(p + k) & 0xFFFF for p in starts for k in range(length(image[p]))}
@@ -190,9 +193,7 @@ def _structure(
         var = base | more
         jumps = _transfers(image, starts, edges, var, fetches, targets)
         sets = {a: set(v) for a, v in (fetches or {}).items() if a in starts}
-        graph, _ = Graph.of_lift(image, starts, code - var, jumps, sets, [], entries)
-        graph.maydef = callee_writes(graph)
-        groups.append((fs, var, graph))
+        groups.append((fs, var, kept.graph(image, starts, code - var, jumps, sets, entries)))
     return sides, starts, code, groups
 
 
@@ -298,14 +299,16 @@ def unreachable(
     reads=None,
     only=None,
     targets=None,
+    kept=None,
 ):
     """``{(branch, target): why}`` of the sides of :func:`frontier` (with ``targets``) no
     path from ``entries`` takes: before the branch its flag holds only the value of the
     other side, by the value-range analysis of :mod:`.ranges` (docs/frontier.md,
     *Unreachable sides*); with ``only`` (``(branch, target)`` pairs), of those sides alone.
-    A side a patched operand gives is never unreachable."""
+    A side a patched operand gives is never unreachable. ``kept`` (a :class:`.kept.Kept`) answers
+    what an earlier call given it solved."""
     args = (frozenset(stored), volatile, fetches, states, held, fixed, reads)
-    return _ranges_proof(bytes(image), executed, edges, entries, args, only, targets)
+    return _ranges_proof(bytes(image), executed, edges, entries, args, only, targets, kept)
 
 
 def unreachable_static(
@@ -336,39 +339,40 @@ def unreachable_static(
     )
 
 
-def _ranges_proof(image, executed, edges, entries, args, only=None, targets=None):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _ranges_proof(image, executed, edges, entries, args, only=None, targets=None, kept=None):
     """:func:`unreachable` by the value-range analysis of :mod:`.ranges`; ``args`` its
     ``(stored, volatile, fetches, states, held, fixed, reads)``."""
     stored, volatile, fetches, states, held, fixed, reads = args
+    out, kept, options = {}, kept or Kept(), {"only": only, "targets": targets}
     _, starts, code, groups = _structure(
-        image, executed, edges, entries, stored, fetches, states, only=only, targets=targets
+        image, executed, edges, entries, stored, fetches, states, kept=kept, **options
     )
-    out = {}
     for sides, var, graph in groups:
         asked = {}
         for f in sides:
             if f.taken is None or OPCODES[image[f.branch]][1] != "rel":
                 continue
             flag, value = TAKEN[OPCODES[image[f.branch]][0]]
-            asked[(f.branch, f.target)] = (flag, value if f.taken else 1 - value)
+            want = value if f.taken else 1 - value
+            asked[(f.branch, f.target)] = (f.branch, _FLAGS.index(flag), want)
         if not asked:
             continue
         code_ = _code(image, starts, code, var, graph, volatile, states, held, fixed, reads)
-        before = analyse(code_, stop=_refuted(asked))
-        for (branch, target), (flag, want) in asked.items():
-            got = before.get(branch)
-            if got is not None and not got.flags[_FLAGS.index(flag)] >> want & 1:
-                out[(branch, target)] = _why(flag, want, branch)
+        may = kept.possible(code_, asked.values(), _refuted)
+        for side, at in asked.items():
+            if may[at] is False:
+                out[side] = _why(_FLAGS[at[1]], at[2], at[0])
     return out
 
 
 def _refuted(asked):
-    """``(branches, until)`` ending an analysis once each side of ``asked`` (``{(branch,
-    target): (flag, value)}``) has its flag's value possible before its branch: a value a
-    state's flags allow the fixpoint's do too, so no side is left to prove."""
+    """``(branches, until)`` ending an analysis once each of ``asked`` (``(branch, flag,
+    value)``, the flag by its place in the state's) has its value possible before its branch: a
+    value a state's flags allow the fixpoint's do too, so no side is left to prove."""
     left = {}
-    for (branch, _), (flag, want) in asked.items():
-        left.setdefault(branch, set()).add((_FLAGS.index(flag), want))
+    for branch, flag, want in asked:
+        left.setdefault(branch, set()).add((flag, want))
 
     def until(n, s):
         got = {(f, w) for f, w in left.get(n, ()) if not s.flags[f] >> w & 1}
@@ -401,6 +405,7 @@ def stored_bits(
     writes=None,
     start=None,
     targets=None,
+    kept=None,
 ):
     """``{address: bytes}`` (each a :class:`.flow.lattice.ByteSet`) per byte of ``stored``
     outside the stack page and the ``volatile`` ranges: its value in ``image`` where every
@@ -418,30 +423,31 @@ def stored_bits(
     image, stored = bytes(image), frozenset(stored)
     keep = sorted(a for a in stored if oracles.held(a, volatile))
     first = _start_values(image, states, keep)
+    kept, options = kept or Kept(), {"per_side": False, "targets": targets}
     _, starts, code_bytes, groups = _structure(
-        image, executed, edges, entries, stored, fetches, states, per_side=False, targets=targets
+        image, executed, edges, entries, stored, fetches, states, kept=kept, **options
     )
     _, var, graph = groups[0]
 
-    rounds = _Rounds()
-
-    def step(held, changed):
+    def step(solution, held, changed):
         code = _code(image, starts, code_bytes, var, graph, volatile, states, held, fixed, reads)
         got = dict(first)
-        before = analyse(code, False) if held is None else rounds.solve(code, changed).IN
-        for value, at in _stores(code, before, starts, keep, writes or {}):
+        solution = solution.solve(code, changed)
+        for value, at in _stores(code, solution.before, starts, keep, writes or {}):
             for a in at:
                 if a in got:
                     got[a] |= value
-        return got
+        return solution, got
 
-    bound = step(None, [])
+    unsolved = kept.first(graph)
+    _, bound = step(unsolved, None, ())
     held = {a: v | (start or {}).get(a, 0) & bound[a] for a, v in first.items()}
     grown = set()
     readers = _readers(graph, reads or {}, held)
-    changed = []
+    solution, changed = unsolved, ()
     while True:
-        got = {a: v & bound[a] for a, v in step(held, changed).items()}
+        solution, got = step(solution, held, changed)
+        got = {a: v & bound[a] for a, v in got.items()}
         more = [a for a, v in got.items() if v & ~held[a]]
         if not more:
             return got

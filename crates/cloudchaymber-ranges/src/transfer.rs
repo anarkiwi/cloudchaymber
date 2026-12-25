@@ -144,6 +144,41 @@ type Related =
 /// The most related outputs [`Related`] keeps.
 const RELATED: usize = 1 << 14;
 
+/// The opcodes' images by their input sets: pure, whatever the program, so an analysis may go
+/// on with those of any other ([`Analysis::with`], [`Tables::trimmed`]).
+#[derive(Default)]
+pub struct Tables {
+    images: FxHashMap<(usize, Sets), Rc<Imaged>>,
+    outputs: FxHashMap<(usize, usize, Sets), Set>,
+    members: MemberImages,
+    identity: FxHashMap<Set, Entries>,
+    related: Related,
+}
+
+impl Tables {
+    /// The most images and outputs kept from one analysis to the next.
+    const IMAGES: usize = 1 << 16;
+    /// The most tables of 256 outputs, and of entries, kept.
+    const ROWS: usize = 1 << 12;
+
+    /// These with each table past its bound emptied.
+    pub fn trimmed(mut self) -> Self {
+        if self.images.len() > Self::IMAGES {
+            self.images = FxHashMap::default();
+        }
+        if self.outputs.len() > Self::IMAGES {
+            self.outputs = FxHashMap::default();
+        }
+        if self.members.len() > Self::ROWS {
+            self.members = FxHashMap::default();
+        }
+        if self.identity.len() > Self::ROWS {
+            self.identity = FxHashMap::default();
+        }
+        self
+    }
+}
+
 /// The outputs of an instruction by name code.
 type Outs = [Option<Set>; crate::NAMES];
 
@@ -151,12 +186,8 @@ type Outs = [Option<Set>; crate::NAMES];
 pub struct Analysis<'c, 'a> {
     pub code: &'c Code<'a>,
     pub why: Reasons,
-    images: FxHashMap<(usize, Sets), Rc<Imaged>>,
-    outputs: FxHashMap<(usize, usize, Sets), Set>,
-    members: MemberImages,
-    identity: FxHashMap<Set, Entries>,
+    pub tables: Tables,
     texts: FxHashMap<(u8, u64, u64), Reason>,
-    related: Related,
 }
 
 /// The taken target of a branch at `pc` of offset `opd`.
@@ -172,15 +203,16 @@ fn branch_target(pc: u32, opd: u32) -> u32 {
 impl<'c, 'a> Analysis<'c, 'a> {
     /// The analysis of `code`.
     pub fn new(code: &'c Code<'a>) -> Self {
+        Self::with(code, Tables::default())
+    }
+
+    /// The analysis of `code` going on with `tables`.
+    pub fn with(code: &'c Code<'a>, tables: Tables) -> Self {
         Analysis {
             code,
             why: Reasons::new(),
-            images: FxHashMap::default(),
-            outputs: FxHashMap::default(),
-            members: FxHashMap::default(),
-            identity: FxHashMap::default(),
+            tables,
             texts: FxHashMap::default(),
-            related: FxHashMap::default(),
         }
     }
 
@@ -217,21 +249,22 @@ impl<'c, 'a> Analysis<'c, 'a> {
 
     fn image(&mut self, v: &Op<'a>, sets: &Sets) -> Rc<Imaged> {
         let key = (v.kin, *sets);
-        if let Some(got) = self.images.get(&key) {
+        if let Some(got) = self.tables.images.get(&key) {
             return got.clone();
         }
         let (outs, rels) = v.image.image(sets);
         let got = Rc::new(Imaged { outs, rels });
-        self.images.insert(key, got.clone());
+        self.tables.images.insert(key, got.clone());
         got
     }
 
     fn output(&mut self, v: &Op<'a>, o: usize, sets: Sets) -> Set {
-        output(&mut self.outputs, v, o, sets)
+        output(&mut self.tables.outputs, v, o, sets)
     }
 
     fn identity(&mut self, values: Set) -> Entries {
-        self.identity
+        self.tables
+            .identity
             .entry(values)
             .or_insert_with(|| Rc::new(members(values).map(|v| (v as u8, one(v as u64))).collect()))
             .clone()
@@ -534,15 +567,17 @@ impl<'c, 'a> Analysis<'c, 'a> {
             .map(|(k, e)| (*k, Rc::as_ptr(e) as usize))
             .collect();
         let key = (o.v.kin, out, *sets, v, live, ptrs);
-        if let Some((entries, acc, _)) = self.related.get(&key) {
+        if let Some((entries, acc, _)) = self.tables.related.get(&key) {
             return Some((rid, entries.clone(), *acc));
         }
         let (entries, acc) = self.images_out(o.v, out, sets, v, live, &linked);
-        if self.related.len() >= RELATED {
-            self.related.clear();
+        if self.tables.related.len() >= RELATED {
+            self.tables.related.clear();
         }
         let kept = linked.into_iter().map(|(_, e)| e).collect();
-        self.related.insert(key, (entries.clone(), acc, kept));
+        self.tables
+            .related
+            .insert(key, (entries.clone(), acc, kept));
         Some((rid, entries, acc))
     }
 
@@ -562,6 +597,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
             ins[*k] = ZERO;
             let key = (op.kin, out, *k, ins);
             let table = self
+                .tables
                 .members
                 .entry(key)
                 .or_insert_with(|| Box::new([None; 256]));
@@ -582,7 +618,7 @@ impl<'c, 'a> Analysis<'c, 'a> {
                     },
                     _ => {
                         ins[*k] = x;
-                        output(&mut self.outputs, op, out, ins)
+                        output(&mut self.tables.outputs, op, out, ins)
                     }
                 };
                 let g = and(g, v);

@@ -24,10 +24,16 @@ def _same(got, want):
     assert got.stats == want.stats
 
 
-def _checked(code, orphans=True, stop=None, native=True):
+def _checked(code, orphans=True, stop=None, native=True, only=None):
     """Python's :func:`ranges.solved` of ``code``, the native one checked equal to it; under a
     ``stop`` each ``until`` call the Python solve makes the native one makes too."""
     del native
+    if only is not None:
+        want = _checked(code, orphans, stop)
+        want.IN, want.exit = {n: s for n, s in want.IN.items() if n in only}, {}
+        if stop is None:
+            _same(SOLVED(code, orphans, only=only), want)
+        return want
     if stop is None:
         want = SOLVED(code, orphans, native=False)
         _same(SOLVED(code, orphans, native=True), want)
@@ -84,6 +90,16 @@ def test_each_analysis_of_a_test_is_the_python_one(monkeypatch, test, kw):
         made.append(1)
         return _checked(*args, **kwargs)
 
+    def rounds_checked(self, code, changed, only=None):
+        got = goes_on(self, code, changed, only)
+        if not changed:
+            made.append(1)
+            want = SOLVED(code, False, native=False)
+            assert got[0].IN == {n: s for n, s in want.IN.items() if n in only}
+        return got
+
+    goes_on = ranges._Rounds.solve
+    monkeypatch.setattr(ranges._Rounds, "solve", rounds_checked)
     monkeypatch.setattr(ranges, "solved", checked)
     test(**kw)
     if not made:
@@ -190,7 +206,19 @@ def test_incremental_memory_matches_fresh_solution(name, native):
     for bits in (1, 3, 259):
         memory = ranges.oracles.CodeOnly(code.memory.consts, (), {address: bits})
         current = ranges.Code(code.graph, memory)
-        got = rounds.solve(current, readers)
+        got, rounds = rounds.solve(current, readers)
         fresh = SOLVED(current, False)
         assert got.IN == fresh.IN and got.exit == fresh.exit
-    assert not rounds.solve(current, []).stats
+    assert not rounds.solve(current, [])[0].stats
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_only_the_states_asked_are_given(native):
+    """``only`` gives the whole solve's states of those nodes, no exits, in as many steps."""
+    code = test_ranges._held("call", 1)
+    whole = SOLVED(code, native=native)
+    assert whole.exit and len(whole.IN) > 2
+    some = frozenset([*list(whole.IN)[1::2], 0xFFFF])
+    got = SOLVED(code, native=native, only=some)
+    assert got.IN == {n: s for n, s in whole.IN.items() if n in some} != whole.IN
+    assert not got.exit and got.stats == whole.stats

@@ -226,7 +226,9 @@ graph, forms (each role and value semantics from `ranges._native_role`, the imag
 refinements, joins, call summaries and worklist in Rust, the worklist stepped as
 `_native.flow.solve` steps it, and gives `IN`, `exit` and the steps back as `ranges.State`s.
 Its results equal the Python analysis' (`native=False`), reasons and links included; a `stop`'s
-`until` sees each state the Python solve would, at the same moment. A code it does not take
+`until` sees each state the Python solve would, at the same moment. The opcodes' images by their
+input sets (`transfer::Tables`) depend on no program: a thread's solves go on with those of the
+ones before, each table emptied once past its bound. A code it does not take
 (`NotImplementedError`) is solved in Python. `tests/test_ranges_native.py` checks the two
 agree on every analysis of the range, unreachable and frontier tests and on stops at each
 moment of a solve; `tools/ranges_calls.py replay` (`--python`, `--only`) and `stops` check

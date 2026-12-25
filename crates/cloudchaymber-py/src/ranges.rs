@@ -8,7 +8,7 @@ use cloudchaymber_ranges::code::{
 use cloudchaymber_ranges::links::{Entries, Slot};
 use cloudchaymber_ranges::solve::{resume, Solution};
 use cloudchaymber_ranges::state::{Item, Mem, State};
-use cloudchaymber_ranges::transfer::Analysis;
+use cloudchaymber_ranges::transfer::{Analysis, Tables};
 use cloudchaymber_ranges::why::{Reasons, Why};
 use cloudchaymber_ranges::FxHashMap;
 use cloudchaymber_ranges::{name, Set, NAME};
@@ -16,6 +16,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyString, PyTuple};
+use std::cell::Cell;
 
 fn unsupported(what: impl std::fmt::Display) -> PyErr {
     PyNotImplementedError::new_err(format!("the native range analysis takes no {what}"))
@@ -536,11 +537,25 @@ impl<'py> Py3<'py> {
     }
 }
 
-#[pyclass(unsendable)]
+thread_local! {
+    /// The opcode images of the solves of this thread so far.
+    static TABLES: Cell<Tables> = Cell::default();
+}
+
+/// A completed solve that others of its graph may go on from, itself unchanged.
+#[pyclass(unsendable, frozen)]
 #[derive(Default)]
 struct Rounds {
     prior: Option<(Vec<u32>, Solution, Reasons)>,
 }
+
+/// `solve`'s answer: the states, the exits, the steps and the solve to go on from.
+type Solved<'py> = (
+    Bound<'py, PyDict>,
+    Bound<'py, PyDict>,
+    Bound<'py, PyList>,
+    Option<Rounds>,
+);
 
 #[pymethods]
 impl Rounds {
@@ -550,13 +565,16 @@ impl Rounds {
     }
 }
 
-/// `(IN, exit, steps)` of the range analysis of `code` (a `ranges.Code`) as
+/// `(IN, exit, steps, rounds)` of the range analysis of `code` (a `ranges.Code`) as
 /// `flow.solve.solve` gives them, its forms' roles from `roles(mn, mode)` and each callee's
 /// call nodes `callers`; `orphans` whether a node no reached node leads to starts knowing
 /// nothing; `stop` `(nodes, until)` ends it once `until(n, state)` is true of a state joined at
-/// one of `nodes`; each state a `state`. A code it does not take raises NotImplementedError.
+/// one of `nodes`; each state a `state`; with `rounds` it goes on from that solve, `changed` the
+/// nodes to step again and the states and exits to drop, and the `rounds` it gives is this one's,
+/// else None; with `only` the
+/// states of those nodes alone, no exits. A code it does not take raises NotImplementedError.
 #[pyfunction]
-#[pyo3(signature = (code, roles, callers, orphans, state, stop=None, rounds=None, changed=None))]
+#[pyo3(signature = (code, roles, callers, orphans, state, stop=None, rounds=None, changed=None, only=None))]
 #[allow(clippy::too_many_arguments)]
 fn solve<'py>(
     py: Python<'py>,
@@ -566,13 +584,14 @@ fn solve<'py>(
     orphans: bool,
     state: Bound<'py, PyAny>,
     stop: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
-    mut rounds: Option<PyRefMut<'py, Rounds>>,
+    rounds: Option<PyRef<'py, Rounds>>,
     changed: Option<(
         Vec<u32>,
         std::collections::HashSet<u32>,
         std::collections::HashSet<u32>,
     )>,
-) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyList>)> {
+    only: Option<std::collections::HashSet<u32>>,
+) -> PyResult<Solved<'py>> {
     let mut forms = Forms {
         keys: FxHashMap::default(),
         forms: Vec::new(),
@@ -622,7 +641,7 @@ fn solve<'py>(
         memory,
         decimal,
     };
-    let mut a = Analysis::new(&code);
+    let mut a = Analysis::with(&code, TABLES.take());
     let mut out = Py3::new(py, state);
     let pcs = &code.graph.pcs;
     let mut call = |n: u32, s: &State, a: &Analysis| -> PyResult<bool> {
@@ -637,8 +656,8 @@ fn solve<'py>(
     let (seeds, invalid, exits) = changed.unwrap_or_default();
     let prior =
         rounds
-            .as_mut()
-            .and_then(|r| r.prior.take())
+            .as_ref()
+            .and_then(|r| r.prior.clone())
             .and_then(|(old, mut solution, reasons)| {
                 if old != *pcs {
                     return None;
@@ -660,14 +679,15 @@ fn solve<'py>(
         .collect();
     let got = resume(&mut a, orphans, &watched, &mut call, prior, &dirty)?;
     let inn = PyDict::new(py);
-    for &n in &got.reached {
+    let given = |n: &&u32| only.as_ref().is_none_or(|o| o.contains(&pcs[**n as usize]));
+    for &n in got.reached.iter().filter(given) {
         let s = got.inn[n as usize]
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("unreached"))?;
         inn.set_item(pcs[n as usize], out.state(s, &a.why)?)?;
     }
     let exit = PyDict::new(py);
-    for &f in &got.left {
+    for &f in got.left.iter().filter(|_| only.is_none()) {
         let s = got.exit[f as usize]
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("no exit"))?;
@@ -677,10 +697,11 @@ fn solve<'py>(
     for &(n, k) in &got.steps {
         steps.append((pcs[n as usize], k))?;
     }
-    if let Some(mut r) = rounds {
-        r.prior = Some((pcs.clone(), got, a.why));
-    }
-    Ok((inn, exit, steps))
+    TABLES.set(std::mem::take(&mut a.tables).trimmed());
+    let next = rounds.map(|_| Rounds {
+        prior: Some((pcs.clone(), got, a.why)),
+    });
+    Ok((inn, exit, steps, next))
 }
 
 /// `_native.ranges`.

@@ -21,7 +21,7 @@ Part of the stack described in deity-informant's [docs/stack.md](https://github.
   the code alone (`unreachable`, `unreachable_static` from decoded starts) or with the bytes
   the caller states fixed (song data varies unless named), the
   bits each side needs and the values play's stores may leave
-  ([docs/frontier.md](docs/frontier.md)).
+  ([docs/frontier.md](docs/frontier.md)); `kept.Kept` shares the solutions of a program's proofs.
 - `cloudchaymber.vsa`: exact value-set steps over the P-Code; `vsa.smc` the code bytes each
   store may write and their values, `vsa.resolve` computed-transfer targets from constant
   tables and a straight-line value-set `replay` ([docs/smc.md](docs/smc.md)).
