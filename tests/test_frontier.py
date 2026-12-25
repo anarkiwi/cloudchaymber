@@ -1110,7 +1110,7 @@ jmp:    JMP h0
 h0:     RTS
 h1:     INC $FE
         RTS
-lo:     .byte h0,h1
+lo:     .byte <h0,<h1
 hi:     .byte $10,$10
 """
 
